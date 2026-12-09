@@ -513,6 +513,13 @@ public:
         g.fillAll (Theme::panel);
         g.setColour (Colours::black.withAlpha (0.6f));
         g.drawHorizontalLine (0, 0, (float) getWidth());
+        if (editor == nullptr)
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (FontOptions (14.0f));
+            g.drawText ("Double-click a MIDI region to edit its notes - or double-click an empty spot on an instrument track to make one.",
+                        getLocalBounds().withTrimmedTop (34), Justification::centred);
+        }
     }
 
     void resized() override

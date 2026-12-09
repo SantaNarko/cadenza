@@ -73,6 +73,17 @@ inline Colour colourFor (te::Track& t)
     return Theme::trackColour ((int) t.state.getProperty (colourIndexID, 0));
 }
 
+// Friendly names for Tracktion's built-in plugins.
+inline String displayName (te::Plugin& p)
+{
+    auto n = p.getName();
+    if (dynamic_cast<te::FourOscPlugin*> (&p))    return "Cadenza Synth";
+    if (dynamic_cast<te::SamplerPlugin*> (&p))    return "Cadenza Drum Kit";
+    if (n == "4-Band Equaliser")                  return "EQ";
+    if (n == "Compressor/Limiter")                return "Compressor";
+    return n;
+}
+
 //==============================================================================
 class FlaggedAsyncUpdater : public AsyncUpdater
 {

@@ -200,7 +200,7 @@ private:
 
             if (p->isSynth())
             {
-                instrument.setButtonText (p->getName());
+                instrument.setButtonText (displayName (*p));
                 instrument.onClick = [this, pp = te::Plugin::Ptr (p)] (void)
                 {
                     PopupMenu m;
@@ -211,7 +211,7 @@ private:
                 continue;
             }
 
-            auto* b = slots.add (new TextButton (p->getName()));
+            auto* b = slots.add (new TextButton (displayName (*p)));
             b->setColour (TextButton::buttonColourId, p->isEnabled() ? Theme::accent.withAlpha (0.35f) : Theme::panelHi);
             b->setTooltip ("Click to open, right-click for more");
             b->onClick = [this, pp = te::Plugin::Ptr (p), b]

@@ -56,8 +56,8 @@ public:
         Component* bottom = mixerVisible ? (Component*) mixer.get() : editorVisible ? (Component*) pianoRoll.get() : nullptr;
         if (bottom != nullptr)
         {
-            bottomHeight = jlimit (160, jmax (160, r.getHeight() - 160), bottomHeight);
-            bottom->setBounds (r.removeFromBottom (bottomHeight));
+            const int h = jlimit (160, jmax (160, r.getHeight() - 160), bottomHeight);
+            bottom->setBounds (r.removeFromBottom (h));
             divider.setBounds (r.removeFromBottom (5));
         }
         divider.setVisible (bottom != nullptr);
@@ -315,7 +315,7 @@ private:
     std::unique_ptr<MidiKeyboardComponent> keyboard;
     std::unique_ptr<FileChooser> chooser;
     bool mixerVisible = false, editorVisible = false, keyboardVisible = false;
-    int bottomHeight = 300;
+    int bottomHeight = 380;
 
     struct Divider : public Component
     {
@@ -382,6 +382,12 @@ private:
         updatePanels();
         updateTitle();
         menuItemsChanged();
+
+        // used by the screenshot checks in CI / development
+        auto view = SystemStats::getEnvironmentVariable ("CADENZA_VIEW", {});
+        if (view == "mixer") toggleMixer();
+        if (view == "editor") Timer::callAfterDelay (300, [this] { toggleEditor(); });
+        if (view == "keys") toggleKeyboard();
     }
 
     void updatePanels()
@@ -415,10 +421,15 @@ private:
         if (pianoRoll->getClip() == nullptr)
         {
             te::MidiClip* mc = session.selection.getFirstItemOfType<te::MidiClip>();
+            auto firstMidiOn = [&mc] (te::AudioTrack& t)
+            {
+                for (auto c : t.getClips())
+                    if (mc == nullptr) mc = dynamic_cast<te::MidiClip*> (c);
+            };
             if (mc == nullptr)
-                if (auto t = session.selectedTrack())
-                    for (auto c : t->getClips())
-                        if ((mc = dynamic_cast<te::MidiClip*> (c)) != nullptr) break;
+                if (auto t = session.selectedTrack()) firstMidiOn (*t);
+            if (mc == nullptr)
+                for (auto t : te::getAudioTracks (*session.getEdit())) firstMidiOn (*t);
             if (mc != nullptr) pianoRoll->setClip (mc);
         }
         mixerVisible = false;
@@ -542,7 +553,7 @@ public:
 
         setResizable (true, false);
         setResizeLimits (900, 600, 10000, 10000);
-        auto area = Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
+        auto area = Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
         setBounds (area.reduced (jmin (60, area.getWidth() / 20), jmin (40, area.getHeight() / 20)));
         setVisible (true);
         mc->grabKeyboardFocus();
@@ -581,6 +592,14 @@ public:
         engine->getPluginManager().setUsesSeparateProcessForScanning (true);
         session = std::make_unique<cadenza::Session> (*engine);
 
+        if (commandLine.startsWith ("--selftest"))
+        {
+            cadenza::CadenzaUIBehaviour::headless = true;
+            setApplicationReturnValue (runSelfTest (commandLine.fromFirstOccurrenceOf (" ", false, false).unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
         auto arg = File::getCurrentWorkingDirectory().getChildFile (commandLine.unquoted().trim());
         auto last = session->lastSong();
         if (commandLine.isNotEmpty() && arg.existsAsFile() && session->open (arg)) {}
@@ -615,6 +634,73 @@ public:
 
 private:
     cadenza::CadenzaLookAndFeel lnf;
+
+    // Builds a short song (drum beat + synth chords + audio file), renders it and checks it isn't silent.
+    bool runSelfTest (const String& outPath)
+    {
+        using namespace cadenza;
+        session->newSong();
+        auto& edit = *session->getEdit();
+        auto um = &edit.getUndoManager();
+        auto tracks = te::getAudioTracks (edit);
+        auto& ts = edit.tempoSequence;
+        auto bars = [&ts] (double b) { return ts.toTime (te::BeatPosition::fromBeats (b * 4.0)); };
+
+        if (auto drums = tracks[0])
+            if (auto mc = drums->insertMIDIClip ("Beat", { bars (0), bars (2) }, nullptr))
+                for (int i = 0; i < 16; ++i)
+                {
+                    auto& seq = mc->getSequence();
+                    auto b = te::BeatPosition::fromBeats (i * 0.5);
+                    auto len = te::BeatDuration::fromBeats (0.25);
+                    seq.addNote (42, b, len, 90, 0, um);
+                    if (i % 4 == 0) seq.addNote (36, b, len, 120, 0, um);
+                    if (i % 4 == 2) seq.addNote (38, b, len, 110, 0, um);
+                }
+
+        if (auto keys = tracks[1])
+            if (auto mc = keys->insertMIDIClip ("Chords", { bars (0), bars (2) }, nullptr))
+                for (auto [bar, notes] : { std::pair { 0, std::vector<int> { 60, 64, 67 } }, { 1, std::vector<int> { 57, 60, 64 } } })
+                    for (auto n : notes)
+                        mc->getSequence().addNote (n, te::BeatPosition::fromBeats (bar * 4.0), te::BeatDuration::fromBeats (3.5), 100, 0, um);
+
+        if (auto t = tracks[1]; t != nullptr && SystemStats::getEnvironmentVariable ("CADENZA_NOFX", {}).isEmpty())
+            if (auto p = edit.getPluginCache().createNewPlugin (te::ReverbPlugin::xmlTypeName, {}))
+                t->pluginList.insertPlugin (p, 1, nullptr);
+
+        auto kick = DrumSynth::kitFolder().getChildFile ("Kick.wav");
+        if (auto t = tracks[2])
+            t->insertWaveClip ("Kick", kick, { { bars (1), bars (1) + 1s }, {} }, false);
+
+        File out (outPath.isNotEmpty() ? outPath : File::getSpecialLocation (File::tempDirectory).getChildFile ("cadenza-selftest.wav").getFullPathName());
+        out.deleteFile();
+        MessageManager::getInstance()->runDispatchLoopUntil (1500);   // let samples load
+        auto solo = SystemStats::getEnvironmentVariable ("CADENZA_SOLO", {});
+        if (solo.isNotEmpty())
+            for (int i = 0; i < tracks.size(); ++i)
+                tracks[i]->setMute (i != solo.getIntValue());
+        const bool ok = session->exportTo (out, false);
+
+        AudioFormatManager fm;
+        fm.registerBasicFormats();
+        float peak = 0.0f; double secs = 0;
+        if (auto r = std::unique_ptr<AudioFormatReader> (fm.createReaderFor (out)))
+        {
+            secs = (double) r->lengthInSamples / r->sampleRate;
+            Range<float> lr[2];
+            r->readMaxLevels (0, r->lengthInSamples, lr, 2);
+            peak = jmax (std::abs (lr[0].getStart()), lr[0].getEnd(), std::abs (lr[1].getStart()), lr[1].getEnd());
+        }
+
+        // save/reload round trip
+        auto song = File::getSpecialLocation (File::tempDirectory).getChildFile ("selftest.cadenza");
+        session->saveAs (song);
+        const bool reopened = session->open (song) && te::getAudioTracks (*session->getEdit()).size() == 3;
+
+        std::cout << "SELFTEST export=" << (ok ? "ok" : "FAILED") << " length=" << secs << "s peak=" << peak
+                  << " reopen=" << (reopened ? "ok" : "FAILED") << " file=" << out.getFullPathName() << std::endl;
+        return ok && peak > 0.05f && secs > 3.0 && reopened;
+    }
     std::unique_ptr<te::Engine> engine;
     std::unique_ptr<cadenza::Session> session;
     std::unique_ptr<cadenza::MainWindow> window;

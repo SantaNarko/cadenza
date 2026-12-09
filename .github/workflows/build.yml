@@ -22,7 +22,7 @@ jobs:
         with:
           submodules: recursive
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build -A x64
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Installer and portable zip
@@ -32,7 +32,8 @@ jobs:
           $env:CADENZA_VERSION = $v
           New-Item -ItemType Directory -Force dist | Out-Null
           choco install innosetup --no-progress -y
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\installer.iss
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}","${env:ProgramFiles}" -Recurse -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          & $iscc.FullName packaging\installer.iss
           Compress-Archive -Path build\Cadenza_artefacts\Release\Cadenza.exe, LICENSE -DestinationPath "dist\Cadenza-$v-Windows-portable.zip"
       - uses: actions/upload-artifact@v4
         with:

@@ -16,40 +16,49 @@ inline StringArray getSynthPresetNames()
 inline void applySynthPreset (te::FourOscPlugin& s, const String& name)
 {
     using W = te::SimpleLFO;
+    // Values that are automatable must be set through their parameter, otherwise
+    // the parameter keeps its old value. Shapes, voice counts and on/off switches are plain state.
+    auto set = [] (te::AutomatableParameter::Ptr p, float v) { if (p != nullptr) p->setParameter (v, sendNotification); };
+
     auto osc = [&] (int i, int shape, float levelDb, float tune = 0, int voices = 1, float detune = 0)
     {
         auto* o = s.oscParams[i];
         o->waveShapeValue = shape;
-        o->levelValue = levelDb;
-        o->tuneValue = tune;
         o->voicesValue = voices;
-        o->detuneValue = detune;
+        set (o->level, levelDb);
+        set (o->tune, tune);
+        set (o->detune, detune);
+        set (o->fineTune, 0);
     };
-    auto env = [&] (float a, float d, float su, float r) { s.ampAttackValue = a; s.ampDecayValue = d; s.ampSustainValue = su; s.ampReleaseValue = r; };
+    auto env = [&] (float a, float d, float su, float r)
+    {
+        set (s.ampAttack, a); set (s.ampDecay, d); set (s.ampSustain, su); set (s.ampRelease, r);
+    };
     auto filter = [&] (float noteFreq, float reso, float amount = 0, float fa = 0, float fd = 0.3f, float fs = 0)
     {
         s.filterTypeValue = 1; // low pass
-        s.filterFreqValue = noteFreq; s.filterResonanceValue = reso; s.filterAmountValue = amount;
-        s.filterAttackValue = fa; s.filterDecayValue = fd; s.filterSustainValue = fs;
+        set (s.filterFreq, noteFreq); set (s.filterResonance, reso); set (s.filterAmount, amount);
+        set (s.filterAttack, fa); set (s.filterDecay, fd); set (s.filterSustain, fs);
     };
     auto fx = [&] (float reverb, float chorus)
     {
-        s.reverbOnValue = reverb > 0; s.reverbMixValue = reverb; s.reverbSizeValue = 0.6f;
-        s.chorusOnValue = chorus > 0; s.chorusMixValue = chorus;
+        s.reverbOnValue = reverb > 0; set (s.reverbMix, reverb); set (s.reverbSize, 0.6f);
+        s.chorusOnValue = chorus > 0; set (s.chorusMix, chorus);
         s.delayOnValue = false; s.distortionOnValue = false;
     };
 
-    for (int i = 0; i < 4; ++i) osc (i, W::none, 0);
-    s.masterLevelValue = -6.0f;
+    for (int i = 0; i < 4; ++i) osc (i, W::none, -100);
+    s.voiceModeValue = 2;
+    set (s.masterLevel, -16.0f);   // the synth has no voice normalisation, so chords add up fast
 
-    if (name == "Soft Keys")      { osc (0, W::triangle, -3); osc (1, W::sine, -10, 12); env (0.005f, 0.9f, 35, 0.5f); filter (100, 10); fx (0.25f, 0.2f); }
-    else if (name == "Warm Pad")  { osc (0, W::sawUp, -6, 0, 3, 0.18f); osc (1, W::sawUp, -8, -12, 2, 0.1f); env (1.2f, 1.0f, 85, 2.0f); filter (82, 15, 0.2f, 1.0f, 1.5f, 60); fx (0.45f, 0.35f); }
-    else if (name == "Deep Bass") { osc (0, W::sawUp, -4, -12); osc (1, W::square, -8, -24); env (0.003f, 0.4f, 70, 0.12f); filter (70, 30, 0.35f, 0, 0.25f, 10); fx (0, 0); s.voiceModeValue = 0; }
-    else if (name == "Bright Lead"){ osc (0, W::sawUp, -4, 0, 2, 0.12f); osc (1, W::square, -9, 12); env (0.01f, 0.3f, 80, 0.25f); filter (112, 25, 0.2f); fx (0.2f, 0); s.delayOnValue = true; s.delayMixValue = 0.18f; }
-    else if (name == "Pluck")     { osc (0, W::sawUp, -4); osc (1, W::triangle, -6, 12); env (0.002f, 0.35f, 0, 0.3f); filter (76, 35, 0.6f, 0, 0.22f, 0); fx (0.3f, 0); }
-    else if (name == "Strings")   { osc (0, W::sawUp, -5, 0, 4, 0.22f); env (0.45f, 1.0f, 90, 1.2f); filter (95, 5); fx (0.4f, 0.45f); }
-    else if (name == "Organ")     { osc (0, W::sine, -4); osc (1, W::sine, -8, 12); osc (2, W::sine, -12, 19); osc (3, W::sine, -14, 24); env (0.005f, 0.1f, 100, 0.08f); filter (135, 0); fx (0.25f, 0.4f); }
-    else                          { osc (0, W::sawUp, -3); env (0.005f, 0.5f, 80, 0.2f); s.filterTypeValue = 0; fx (0, 0); }
+    if (name == "Soft Keys")       { osc (0, W::triangle, -3); osc (1, W::sine, -10, 12); env (0.005f, 0.9f, 35, 0.5f); filter (100, 10); fx (0.25f, 0.2f); }
+    else if (name == "Warm Pad")   { osc (0, W::sawUp, -6, 0, 3, 0.18f); osc (1, W::sawUp, -8, -12, 2, 0.1f); env (1.2f, 1.0f, 85, 2.0f); filter (82, 15, 0.2f, 1.0f, 1.5f, 60); fx (0.45f, 0.35f); set (s.masterLevel, -20.0f); }
+    else if (name == "Deep Bass")  { osc (0, W::sawUp, -4, -12); osc (1, W::square, -8, -24); env (0.003f, 0.4f, 70, 0.12f); filter (70, 30, 0.35f, 0, 0.25f, 10); fx (0, 0); s.voiceModeValue = 0; set (s.masterLevel, -10.0f); }
+    else if (name == "Bright Lead"){ osc (0, W::sawUp, -4, 0, 2, 0.12f); osc (1, W::square, -9, 12); env (0.01f, 0.3f, 80, 0.25f); filter (112, 25, 0.2f); fx (0.2f, 0); s.delayOnValue = true; set (s.delayMix, 0.18f); set (s.masterLevel, -12.0f); }
+    else if (name == "Pluck")      { osc (0, W::sawUp, -4); osc (1, W::triangle, -6, 12); env (0.002f, 0.35f, 0, 0.3f); filter (76, 35, 0.6f, 0, 0.22f, 0); fx (0.3f, 0); }
+    else if (name == "Strings")    { osc (0, W::sawUp, -5, 0, 4, 0.22f); env (0.45f, 1.0f, 90, 1.2f); filter (95, 5); fx (0.4f, 0.45f); set (s.masterLevel, -20.0f); }
+    else if (name == "Organ")      { osc (0, W::sine, -4); osc (1, W::sine, -8, 12); osc (2, W::sine, -12, 19); osc (3, W::sine, -14, 24); env (0.005f, 0.1f, 100, 0.08f); filter (135, 0); fx (0.25f, 0.4f); }
+    else                           { osc (0, W::sawUp, -3); env (0.005f, 0.5f, 80, 0.2f); s.filterTypeValue = 0; fx (0, 0); }
 
     s.state.setProperty ("cadenzaPreset", name, nullptr);
 }
@@ -191,7 +200,7 @@ inline void setupDrumKit (te::SamplerPlugin& sampler)
         auto f = dir.getChildFile (String (s.name) + ".wav");
         const String nm (s.name);
         auto len = (nm == "Crash" || nm == "Ride" || nm == "Open Hat") ? 1.6 : 0.7;
-        sampler.addSound (f.getFullPathName(), s.name, 0.0, len, 0.0f);
+        sampler.addSound (f.getFullPathName(), s.name, 0.0, len, -5.0f);
         const int idx = sampler.getNumSounds() - 1;
         sampler.setSoundParams (idx, s.note, s.note, s.note);
         sampler.setSoundOpenEnded (idx, true);

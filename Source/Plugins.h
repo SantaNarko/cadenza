@@ -37,7 +37,7 @@ public:
         g.fillAll (Theme::panel);
         g.setColour (Theme::text);
         g.setFont (FontOptions (16.0f, Font::bold));
-        g.drawText (plugin.getName(), 14, 8, getWidth() - 28, 24, Justification::centredLeft);
+        g.drawText (displayName (plugin), 14, 8, getWidth() - 28, 24, Justification::centredLeft);
         if (knobs.isEmpty())
         {
             g.setColour (Theme::textDim);
@@ -166,7 +166,7 @@ class PluginWindow : public DocumentWindow
 {
 public:
     explicit PluginWindow (te::Plugin& p)
-        : DocumentWindow (p.getName() + (p.getOwnerTrack() ? "  -  " + p.getOwnerTrack()->getName() : String()),
+        : DocumentWindow (displayName (p) + (p.getOwnerTrack() ? "  -  " + p.getOwnerTrack()->getName() : String()),
                           Theme::panel, DocumentWindow::closeButton, true),
           plugin (p)
     {
@@ -203,6 +203,38 @@ private:
 class CadenzaUIBehaviour : public te::UIBehaviour
 {
 public:
+    static inline bool headless = false;
+
+    // Long jobs like exporting run here, with a progress window (or quietly in self-test mode).
+    void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& job) override
+    {
+        if (headless || ! MessageManager::getInstance()->isThisTheMessageThread())
+        {
+            while (job.runJob() == ThreadPoolJob::jobNeedsRunningAgain) {}
+            return;
+        }
+
+        struct Runner : public ThreadWithProgressWindow
+        {
+            Runner (te::ThreadPoolJobWithProgress& j)
+                : ThreadWithProgressWindow (j.getJobName(), true, j.canCancel()), job (j) {}
+
+            void run() override
+            {
+                while (! threadShouldExit())
+                {
+                    if (job.runJob() != ThreadPoolJob::jobNeedsRunningAgain)
+                        break;
+                    setProgress (job.getCurrentTaskProgress());
+                }
+            }
+            te::ThreadPoolJobWithProgress& job;
+        };
+
+        Runner r (job);
+        r.runThread();
+    }
+
     std::unique_ptr<Component> createPluginWindow (te::PluginWindowState& pws) override
     {
         if (auto ws = dynamic_cast<te::Plugin::WindowState*> (&pws))

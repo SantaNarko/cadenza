@@ -46,6 +46,8 @@ public:
         file = f;
         untitled = true;
         edit = te::createEmptyEdit (engine, f);
+        for (auto t : te::getAudioTracks (*edit))   // start from a clean slate
+            edit->deleteTrack (t);
         prepareEdit();
 
         auto& ts = edit->tempoSequence;
@@ -208,11 +210,10 @@ public:
         for (auto c : selection.getItemsOfType<te::Clip>())
             if (auto ct = dynamic_cast<te::ClipTrack*> (c->getTrack()))
             {
-                auto len = c->getPosition().getLength();
                 auto copy = te::duplicateClip (*c);
                 if (copy != nullptr)
                     copy->setStart (c->getPosition().getEnd(), false, true);
-                ignoreUnused (ct, len);
+                ignoreUnused (ct);
             }
     }
 
@@ -245,7 +246,7 @@ public:
 
         for (auto& m : dm.getMidiInDevices())
         {
-            m->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+            m->setMonitorMode (te::InputDevice::MonitorMode::on);   // hear the instrument while playing
             m->setEnabled (true);
         }
     }
