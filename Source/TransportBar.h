@@ -10,7 +10,7 @@ namespace cadenza
 class IconButton : public Button
 {
 public:
-    enum class Icon { toStart, play, stop, record, cycle, metronome, mixer, editor, keyboard, follow };
+    enum class Icon { toStart, play, stop, record, cycle, metronome, mixer, editor, keyboard, follow, library };
 
     IconButton (Icon i, String tip) : Button (tip), icon (i) { setTooltip (tip); }
     Colour onColour = Theme::accent;
@@ -68,6 +68,10 @@ public:
                 for (int i = 1; i < 4; ++i)
                     p.addRectangle (c.x - s * 1.3f + (float) i * s * 0.65f - 1.0f, c.y - s * 0.8f, 2.0f, s * 0.9f);
                 break;
+            case Icon::library:
+                for (int i = 0; i < 3; ++i)
+                    p.addRoundedRectangle (c.x - s * 1.1f + (float) i * s * 0.8f, c.y - s * 1.1f + (i == 2 ? s * 0.25f : 0.0f), s * 0.55f, s * (i == 2 ? 1.95f : 2.2f), 1.0f);
+                break;
             case Icon::follow:
                 p.addTriangle (c.x - s, c.y - s, c.x - s, c.y + s, c.x + s * 0.2f, c.y);
                 p.addRectangle (c.x + s * 0.4f, c.y - s, 2.0f, s * 2.0f);
@@ -93,13 +97,13 @@ public:
         bpm.setColour (Slider::trackColourId, Colours::transparentBlack);
         bpm.setColour (Slider::textBoxTextColourId, Theme::text);
         bpm.setMouseDragSensitivity (400);
-        bpm.setTooltip ("Tempo - drag up/down or double-click to type");
+        bpm.setTooltip (TRANS ("Tempo - drag up/down or double-click to type"));
         bpm.onValueChange = [this] { edit.tempoSequence.getTempo (0)->setBpm (bpm.getValue()); };
         addAndMakeVisible (bpm);
 
         sig.addItemList ({ "4/4", "3/4", "2/4", "5/4", "6/8", "7/8", "12/8" }, 1);
         sig.onChange = [this] { edit.tempoSequence.getTimeSig (0)->setStringTimeSig (sig.getText()); };
-        sig.setTooltip ("Time signature");
+        sig.setTooltip (TRANS ("Time signature"));
         addAndMakeVisible (sig);
 
         startTimerHz (25);
@@ -125,8 +129,8 @@ public:
 
         g.setFont (FontOptions (9.5f, Font::bold));
         g.setColour (Theme::textFaint);
-        g.drawText ("BPM", bpm.getBounds().withY (4).withHeight (10), Justification::centred);
-        g.drawText ("TIME", sig.getBounds().withY (4).withHeight (10), Justification::centred);
+        g.drawText (TRANS ("BPM"), bpm.getBounds().withY (4).withHeight (10), Justification::centred);
+        g.drawText (TRANS ("TIME"), sig.getBounds().withY (4).withHeight (10), Justification::centred);
     }
 
     void resized() override
@@ -166,7 +170,7 @@ public:
     TransportBar (Session& s, ViewState& v) : session (s), vs (v), display (*s.getEdit())
     {
         auto& edit = *session.getEdit();
-        for (auto* b : { &toStart, &play, &stop, &record, &cycle, &metronome, &mixer, &editor, &keys, &follow })
+        for (auto* b : { &toStart, &play, &stop, &record, &cycle, &metronome, &library, &mixer, &editor, &keys, &follow })
             addAndMakeVisible (b);
         addAndMakeVisible (display);
 
@@ -187,11 +191,12 @@ public:
         };
         metronome.onClick = [this] { auto& e = *session.getEdit(); e.clickTrackEnabled = ! e.clickTrackEnabled.get(); };
         mixer.setClickingTogglesState (false);
+        library.setClickingTogglesState (false);
         editor.setClickingTogglesState (false);
         follow.setToggleState (true, dontSendNotification);
         follow.setClickingTogglesState (true);
 
-        snap.addItemList ({ "Snap: Off", "Snap: Bar", "Snap: Beat", "Snap: 1/8", "Snap: 1/16" }, 1);
+        snap.addItemList ({ TRANS ("Snap: Off"), TRANS ("Snap: Bar"), TRANS ("Snap: Beat"), TRANS ("Snap: 1/8"), TRANS ("Snap: 1/16") }, 1);
         snap.setSelectedId (5, dontSendNotification);
         snap.onChange = [this] { vs.snap = (ViewState::Snap) (snap.getSelectedId() - 1); };
         addAndMakeVisible (snap);
@@ -201,16 +206,17 @@ public:
         master.setRange (-60.0, 6.0, 0.1);
         master.setSkewFactorFromMidPoint (-12.0);
         master.setDoubleClickReturnValue (true, 0.0);
-        master.setTooltip ("Master volume");
+        master.setTooltip (TRANS ("Master volume"));
         master.onValueChange = [this] { if (auto mv = session.getEdit()->getMasterVolumePlugin()) mv->setVolumeDb ((float) master.getValue()); };
         addAndMakeVisible (master);
         ignoreUnused (edit);
         startTimerHz (10);
     }
 
-    IconButton mixer { IconButton::Icon::mixer, "Mixer (X)" }, editor { IconButton::Icon::editor, "Piano Roll (E)" },
-               keys { IconButton::Icon::keyboard, "Musical typing keyboard (K)" },
-               follow { IconButton::Icon::follow, "Follow playhead" };
+    IconButton library { IconButton::Icon::library, TRANS ("Library: loops and files (Y)") },
+               mixer { IconButton::Icon::mixer, TRANS ("Mixer (X)") }, editor { IconButton::Icon::editor, TRANS ("Piano Roll (E)") },
+               keys { IconButton::Icon::keyboard, TRANS ("Musical typing keyboard (K)") },
+               follow { IconButton::Icon::follow, TRANS ("Follow playhead") };
 
     void togglePlay()
     {
@@ -249,7 +255,7 @@ public:
         // logo
         g.setColour (Theme::accent);
         g.setFont (FontOptions (19.0f, Font::bold));
-        g.drawText ("Cadenza", 16, 0, 110, getHeight(), Justification::centredLeft);
+        g.drawText (TRANS ("Cadenza"), 16, 0, 110, getHeight(), Justification::centredLeft);
     }
 
     void resized() override
@@ -257,7 +263,7 @@ public:
         auto r = getLocalBounds().reduced (10, 9);
         r.removeFromLeft (100);
         const int bs = r.getHeight();
-        for (auto* b : { &mixer, &editor, &keys })
+        for (auto* b : { &library, &mixer, &editor, &keys })
         {
             b->setBounds (r.removeFromLeft (bs));
             r.removeFromLeft (5);
@@ -283,9 +289,9 @@ public:
 private:
     Session& session;
     ViewState& vs;
-    IconButton toStart { IconButton::Icon::toStart, "Go to beginning (Return)" }, play { IconButton::Icon::play, "Play / Pause (Space)" },
-               stop { IconButton::Icon::stop, "Stop" }, record { IconButton::Icon::record, "Record (R)" },
-               cycle { IconButton::Icon::cycle, "Cycle / loop (C)" }, metronome { IconButton::Icon::metronome, "Metronome (M)" };
+    IconButton toStart { IconButton::Icon::toStart, TRANS ("Go to beginning (Return)") }, play { IconButton::Icon::play, TRANS ("Play / Pause (Space)") },
+               stop { IconButton::Icon::stop, TRANS ("Stop") }, record { IconButton::Icon::record, TRANS ("Record (R)") },
+               cycle { IconButton::Icon::cycle, TRANS ("Cycle / loop (C)") }, metronome { IconButton::Icon::metronome, TRANS ("Metronome (M)") };
     Display display;
     ComboBox snap;
     Slider master;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(APP_NAME "Cadenza" CACHE STRING "Product name")
-project(Cadenza VERSION 1.0.0 LANGUAGES C CXX)
+project(Cadenza VERSION 1.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(APPLE)
@@ -13,6 +13,17 @@ endif()
 
 add_subdirectory(tracktion_engine/modules/juce)
 add_subdirectory(tracktion_engine/modules)
+
+# shine: small LGPL MP3 encoder used for "Export as MP3"
+file(GLOB SHINE_SOURCES third_party/shine/src/*.c)
+add_library(shine STATIC ${SHINE_SOURCES})
+target_include_directories(shine PUBLIC third_party/shine/src)
+set_target_properties(shine PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+  target_compile_options(shine PRIVATE /W0)
+else()
+  target_compile_options(shine PRIVATE -w)
+endif()
 
 juce_add_gui_app(Cadenza
   PRODUCT_NAME "${APP_NAME}"
@@ -28,6 +39,11 @@ juce_add_gui_app(Cadenza
   HARDENED_RUNTIME_ENABLED FALSE
   VERSION ${PROJECT_VERSION})
 juce_generate_juce_header(Cadenza)
+
+# Instrument samples (CC0, VSCO-2 CE) built into the app and unpacked on first use
+file(GLOB CADENZA_SOUNDS CONFIGURE_DEPENDS Resources/Sounds/*.ogg)
+juce_add_binary_data(CadenzaSounds HEADER_NAME CadenzaSounds.h NAMESPACE CadenzaSounds SOURCES ${CADENZA_SOUNDS} Resources/Lang/lt.txt)
+set_target_properties(CadenzaSounds PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS Source/*.cpp Source/*.h)
 target_sources(Cadenza PRIVATE ${APP_SOURCES})
@@ -55,6 +71,8 @@ if(APPLE)
 endif()
 
 target_link_libraries(Cadenza PRIVATE
+  shine
+  CadenzaSounds
   tracktion::tracktion_engine
   tracktion::tracktion_graph
   tracktion::tracktion_core

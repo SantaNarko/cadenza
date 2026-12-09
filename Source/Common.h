@@ -53,7 +53,7 @@ namespace Theme
 
 //==============================================================================
 // What a track is used for. Stored on the track's state so it survives saving.
-enum class TrackKind { audio, synth, drums };
+enum class TrackKind { audio, synth, drums, bus };
 
 inline const Identifier kindID ("cadenzaKind");
 inline const Identifier colourIndexID ("cadenzaColour");
@@ -63,10 +63,33 @@ inline TrackKind getKind (te::Track& t)
     auto s = t.state.getProperty (kindID).toString();
     if (s == "synth") return TrackKind::synth;
     if (s == "drums") return TrackKind::drums;
+    if (s == "bus")   return TrackKind::bus;
     return TrackKind::audio;
 }
 
-inline bool isInstrument (te::Track& t)   { return getKind (t) != TrackKind::audio; }
+inline bool isInstrument (te::Track& t)   { auto k = getKind (t); return k == TrackKind::synth || k == TrackKind::drums; }
+inline bool isBus (te::Track& t)          { return getKind (t) == TrackKind::bus; }
+
+// Track groups: tracks with the same group number move their faders, mutes and solos together.
+inline const Identifier groupID ("cadenzaGroup");
+inline int groupOf (te::Track& t)         { return (int) t.state.getProperty (groupID, 0); }
+
+template <typename Fn>
+inline void forGroup (te::AudioTrack& t, Fn&& fn)
+{
+    const int g = groupOf (t);
+    if (g == 0) { fn (t); return; }
+    for (auto other : te::getAudioTracks (t.edit))
+        if (groupOf (*other) == g) fn (*other);
+}
+
+inline int busNumberOf (te::Track& t)
+{
+    for (auto p : t.pluginList.getPlugins())
+        if (auto r = dynamic_cast<te::AuxReturnPlugin*> (p))
+            return r->busNumber.get();
+    return -1;
+}
 
 inline Colour colourFor (te::Track& t)
 {
@@ -78,7 +101,11 @@ inline String displayName (te::Plugin& p)
 {
     auto n = p.getName();
     if (dynamic_cast<te::FourOscPlugin*> (&p))    return "Cadenza Synth";
-    if (dynamic_cast<te::SamplerPlugin*> (&p))    return "Cadenza Drum Kit";
+    if (dynamic_cast<te::SamplerPlugin*> (&p))
+    {
+        auto inst = p.state.getProperty ("cadenzaInstrument").toString();
+        return inst.isEmpty() || inst == "Drum Kit" ? String ("Cadenza Drum Kit") : inst;
+    }
     if (n == "4-Band Equaliser")                  return "EQ";
     if (n == "Compressor/Limiter")                return "Compressor";
     return n;

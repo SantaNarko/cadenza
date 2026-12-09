@@ -42,7 +42,7 @@ public:
         {
             g.setColour (Theme::textDim);
             g.setFont (FontOptions (13.0f));
-            g.drawText ("This plugin has no settings.", getLocalBounds(), Justification::centred);
+            g.drawText (TRANS ("This plugin has no settings."), getLocalBounds(), Justification::centred);
         }
     }
 
@@ -117,7 +117,7 @@ private:
         for (int i = 0; i < 4; ++i)
         {
             auto* c = waveBoxes.add (new ComboBox());
-            c->addItemList ({ "Osc " + String (i + 1) + ": Off", "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Noise" }, 1);
+            c->addItemList ({ TRANS ("Osc") + " " + String (i + 1) + ": " + TRANS ("Off"), TRANS ("Sine"), TRANS ("Triangle"), TRANS ("Saw Up"), TRANS ("Saw Down"), TRANS ("Square"), TRANS ("Noise") }, 1);
             c->setSelectedId (s.oscParams[i]->waveShapeValue.get() + 1, dontSendNotification);
             c->onChange = [&s, c, i] { s.oscParams[i]->waveShapeValue = c->getSelectedId() - 1; };
             addAndMakeVisible (c);
@@ -273,7 +273,7 @@ inline void showEffectMenu (te::Edit& edit, te::PluginList& list, int insertInde
     PopupMenu builtin;
     for (auto& b : builtins)
         builtin.addItem (b.label, [add, type = String (b.type)] { add (type, {}); });
-    m.addSubMenu ("Cadenza Effects", builtin);
+    m.addSubMenu (TRANS ("Cadenza Effects"), builtin);
 
     auto& known = edit.engine.getPluginManager().knownPluginList;
     std::map<String, PopupMenu> byMaker;
@@ -283,13 +283,13 @@ inline void showEffectMenu (te::Edit& edit, te::PluginList& list, int insertInde
                 .addItem (d.name + "  (" + d.pluginFormatName + ")", [add, d] { add (te::ExternalPlugin::xmlTypeName, d); });
 
     if (byMaker.empty())
-        m.addItem ("No VST3/AU effects found - use Options > Scan for Plugins", false, false, [] {});
+        m.addItem (TRANS ("No VST3/AU effects found - use Options > Scan for Plugins"), false, false, [] {});
     else
     {
         PopupMenu ext;
         for (auto& [maker, sub] : byMaker)
             ext.addSubMenu (maker, sub);
-        m.addSubMenu ("Plugins (VST3/AU)", ext);
+        m.addSubMenu (TRANS ("Plugins (VST3/AU)"), ext);
     }
 
     m.showMenuAsync (target != nullptr ? PopupMenu::Options().withTargetComponent (target) : PopupMenu::Options());
@@ -310,13 +310,20 @@ inline void showInstrumentMenu (te::AudioTrack& track, Component* target)
         p->showWindowExplicitly();
     };
 
-    m.addItem ("Cadenza Synth", [replace, &track]
+    m.addItem (TRANS ("Cadenza Synth"), [replace, &track]
     {
         auto p = track.edit.getPluginCache().createNewPlugin (te::FourOscPlugin::xmlTypeName, {});
         if (auto s = dynamic_cast<te::FourOscPlugin*> (p.get())) applySynthPreset (*s, "Soft Keys");
         replace (p);
     });
-    m.addItem ("Cadenza Drum Kit", [replace, &track]
+    for (auto& name : getSampledInstrumentNames())
+        m.addItem (name, [replace, &track, name]
+        {
+            auto p = track.edit.getPluginCache().createNewPlugin (te::SamplerPlugin::xmlTypeName, {});
+            if (auto s = dynamic_cast<te::SamplerPlugin*> (p.get())) setupSampledInstrument (*s, name);
+            replace (p);
+        });
+    m.addItem (TRANS ("Cadenza Drum Kit"), [replace, &track]
     {
         auto p = track.edit.getPluginCache().createNewPlugin (te::SamplerPlugin::xmlTypeName, {});
         if (auto s = dynamic_cast<te::SamplerPlugin*> (p.get())) setupDrumKit (*s);
@@ -331,7 +338,7 @@ inline void showInstrumentMenu (te::AudioTrack& track, Component* target)
                 replace (track.edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, d));
             });
     if (ext.getNumItems() > 0)
-        m.addSubMenu ("Plugins (VST3/AU)", ext);
+        m.addSubMenu (TRANS ("Plugins (VST3/AU)"), ext);
 
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (target));
 }

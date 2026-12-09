@@ -15,12 +15,15 @@
 #include "Plugins.h"
 #include "Mixer.h"
 #include "TransportBar.h"
+#include "Browser.h"
+#include "Welcome.h"
 
 namespace cadenza
 {
 //==============================================================================
 class MainComponent : public Component,
                       public MenuBarModel,
+                      public DragAndDropContainer,
                       private ChangeListener,
                       private Timer
 {
@@ -44,14 +47,30 @@ public:
     //==============================================================================
     void paint (Graphics& g) override { g.fillAll (Theme::bg); }
 
+    void showWelcome()
+    {
+        welcome = std::make_unique<WelcomeGuide>();
+        welcome->onClose = [this]
+        {
+            Component::SafePointer<MainComponent> sp (this);
+            MessageManager::callAsync ([sp] { if (sp) { sp->welcome.reset(); sp->grabKeyboardFocus(); } });
+        };
+        addAndMakeVisible (*welcome);
+        welcome->setBounds (getLocalBounds());
+        welcome->grabKeyboardFocus();
+    }
+
     void resized() override
     {
+        if (welcome != nullptr) welcome->setBounds (getLocalBounds());
         if (transport == nullptr) return;
         auto r = getLocalBounds();
         transport->setBounds (r.removeFromTop (Theme::transportH));
 
         if (keyboardVisible)
             keyboard->setBounds (r.removeFromBottom (88));
+        if (libraryVisible && library != nullptr)
+            library->setBounds (r.removeFromLeft (300));
 
         Component* bottom = mixerVisible ? (Component*) mixer.get() : editorVisible ? (Component*) pianoRoll.get() : nullptr;
         if (bottom != nullptr)
@@ -96,7 +115,9 @@ public:
             case 'x': toggleMixer(); return true;
             case 'e': toggleEditor(); return true;
             case 'k': toggleKeyboard(); return true;
+            case 'y': case 'l': toggleLibrary(); return true;
             case 'z': arrange->zoomToFit(); return true;
+            case 'a': if (auto t = session.selectedTrack()) TrackHeader::toggleAutomation (*t); return true;
             default: break;
         }
         return false;
@@ -104,7 +125,7 @@ public:
 
     //==============================================================================
     // Menus
-    StringArray getMenuBarNames() override { return { "File", "Edit", "Track", "View", "Options", "Help" }; }
+    StringArray getMenuBarNames() override { return { TRANS ("File"), TRANS ("Edit"), TRANS ("Track"), TRANS ("View"), TRANS ("Options"), TRANS ("Help") }; }
 
     PopupMenu getMenuForIndex (int index, const String&) override
     {
@@ -121,34 +142,34 @@ public:
 
         if (index == 0)
         {
-            item ("New Song", c + "N", [this] { newSong(); });
-            item ("Open...", c + "O", [this] { openSong(); });
+            item (TRANS ("New Song"), c + "N", [this] { newSong(); });
+            item (TRANS ("Open..."), c + "O", [this] { openSong(); });
             RecentlyOpenedFilesList recent;
             recent.restoreFromString (session.engine.getPropertyStorage().getPropertiesFile().getValue ("cadenzaRecent"));
             PopupMenu r;
             for (int i = 0; i < recent.getNumFiles(); ++i)
                 r.addItem (recent.getFile (i).getFileNameWithoutExtension(), [this, f = recent.getFile (i)] { openFile (f); });
-            m.addSubMenu ("Open Recent", r, r.getNumItems() > 0);
+            m.addSubMenu (TRANS ("Open Recent"), r, r.getNumItems() > 0);
             m.addSeparator();
-            item ("Save", c + "S", [this] { save(); });
-            item ("Save As...", c + "Shift+S", [this] { saveAs(); });
+            item (TRANS ("Save"), c + "S", [this] { save(); });
+            item (TRANS ("Save As..."), c + "Shift+S", [this] { saveAs(); });
             m.addSeparator();
-            item ("Import Audio or MIDI File...", {}, [this] { importFile(); });
-            item ("Export Song (WAV / FLAC / OGG)...", c + "B", [this] { exportSong(); });
-            item ("Export Cycle Range...", {}, [this] { exportSong (true); });
+            item (TRANS ("Import Audio or MIDI File..."), {}, [this] { importFile(); });
+            item (TRANS ("Export Song (MP3 / WAV / FLAC / OGG)..."), c + "B", [this] { exportSong(); });
+            item (TRANS ("Export Cycle Range..."), {}, [this] { exportSong (true); });
             m.addSeparator();
-            item ("Quit", c + "Q", [] { JUCEApplication::getInstance()->systemRequestedQuit(); });
+            item (TRANS ("Quit"), c + "Q", [] { JUCEApplication::getInstance()->systemRequestedQuit(); });
         }
         else if (index == 1 && edit != nullptr)
         {
             auto& um = edit->getUndoManager();
-            item ("Undo " + um.getUndoDescription(), c + "Z", [&um] { um.undo(); }, um.canUndo());
-            item ("Redo", c + "Shift+Z", [&um] { um.redo(); }, um.canRedo());
+            item (TRANS ("Undo ") + um.getUndoDescription(), c + "Z", [&um] { um.undo(); }, um.canUndo());
+            item (TRANS ("Redo"), c + "Shift+Z", [&um] { um.redo(); }, um.canRedo());
             m.addSeparator();
-            item ("Split at Playhead", c + "T", [this, &um] { um.beginNewTransaction(); session.splitSelectedAtPlayhead(); });
-            item ("Duplicate", c + "D", [this, &um] { um.beginNewTransaction(); session.duplicateSelectedClips(); });
-            item ("Delete", "Del", [this, &um] { um.beginNewTransaction(); session.deleteSelected(); });
-            item ("Select All Regions", {}, [this, edit]
+            item (TRANS ("Split at Playhead"), c + "T", [this, &um] { um.beginNewTransaction(); session.splitSelectedAtPlayhead(); });
+            item (TRANS ("Duplicate"), c + "D", [this, &um] { um.beginNewTransaction(); session.duplicateSelectedClips(); });
+            item (TRANS ("Delete"), "Del", [this, &um] { um.beginNewTransaction(); session.deleteSelected(); });
+            item (TRANS ("Select All Regions"), {}, [this, edit]
             {
                 session.selection.deselectAll();
                 for (auto t : te::getAudioTracks (*edit))
@@ -157,37 +178,62 @@ public:
         }
         else if (index == 2)
         {
-            item ("New Software Instrument Track", {}, [this] { session.addTrack (TrackKind::synth); });
-            item ("New Drum Machine Track", {}, [this] { session.addTrack (TrackKind::drums); });
-            item ("New Audio Track", {}, [this] { session.addTrack (TrackKind::audio); });
+            PopupMenu inst;
+            for (auto& name : getSampledInstrumentNames())
+                inst.addItem (name, [this, name] { session.addTrack (TrackKind::synth, {}, name); });
+            inst.addItem (TRANS ("Synthesizer"), [this] { session.addTrack (TrackKind::synth); });
+            m.addSubMenu (TRANS ("New Software Instrument Track"), inst);
+            item (TRANS ("New Drum Machine Track"), {}, [this] { session.addTrack (TrackKind::drums); });
+            item (TRANS ("New Audio Track"), {}, [this] { session.addTrack (TrackKind::audio); });
+            item (TRANS ("New FX Bus (Reverb)"), {}, [this] { session.addBus ("Reverb"); });
+            item (TRANS ("New FX Bus (Delay)"), {}, [this] { session.addBus ("Delay"); });
             m.addSeparator();
-            item ("Delete Selected Track", {}, [this]
+            item (TRANS ("Group Selected Tracks"), {}, [this] { session.groupSelectedTracks(); },
+                  session.selection.getItemsOfType<te::AudioTrack>().size() > 1);
+            item (TRANS ("Ungroup Selected Tracks"), {}, [this] { session.ungroupSelectedTracks(); });
+            m.addSeparator();
+            item (TRANS ("Delete Selected Track"), {}, [this]
             {
                 if (auto t = session.selectedTrack()) { session.selection.deselectAll(); t->edit.deleteTrack (t); }
             }, session.selectedTrack() != nullptr);
         }
         else if (index == 3)
         {
-            item ("Mixer", "X", [this] { toggleMixer(); }, true, mixerVisible);
-            item ("Piano Roll", "E", [this] { toggleEditor(); }, true, editorVisible);
-            item ("Musical Typing Keyboard", "K", [this] { toggleKeyboard(); }, true, keyboardVisible);
+            item (TRANS ("Mixer"), "X", [this] { toggleMixer(); }, true, mixerVisible);
+            item (TRANS ("Piano Roll"), "E", [this] { toggleEditor(); }, true, editorVisible);
+            item (TRANS ("Musical Typing Keyboard"), "K", [this] { toggleKeyboard(); }, true, keyboardVisible);
+            item (TRANS ("Library (Loops and Files)"), "Y", [this] { toggleLibrary(); }, true, libraryVisible);
             m.addSeparator();
-            item ("Zoom to Fit", "Z", [this] { arrange->zoomToFit(); });
-            item ("Zoom In", c + "Wheel", [this] { vs->setZoom (vs->pixelsPerSecond * 1.4, 0); });
-            item ("Zoom Out", c + "Wheel", [this] { vs->setZoom (vs->pixelsPerSecond / 1.4, 0); });
+            item (TRANS ("Zoom to Fit"), "Z", [this] { arrange->zoomToFit(); });
+            item (TRANS ("Zoom In"), c + "Wheel", [this] { vs->setZoom (vs->pixelsPerSecond * 1.4, 0); });
+            item (TRANS ("Zoom Out"), c + "Wheel", [this] { vs->setZoom (vs->pixelsPerSecond / 1.4, 0); });
             PopupMenu h;
             for (auto [name, px] : { std::pair { "Small", 54 }, { "Medium", 78 }, { "Large", 120 } })
-                h.addItem (name, true, vs->trackHeight == px, [this, px = px] { vs->trackHeight = px; arrange->resized(); });
-            m.addSubMenu ("Track Height", h);
+                h.addItem (TRANS (name), true, vs->trackHeight == px, [this, px = px] { vs->trackHeight = px; arrange->resized(); });
+            m.addSubMenu (TRANS ("Track Height"), h);
         }
         else if (index == 4)
         {
-            item ("Audio & MIDI Settings...", {}, [this] { showAudioSettings(); });
-            item ("Scan for Plugins (VST3/AU)...", {}, [this] { showPluginScanner (session.engine); });
+            item (TRANS ("Audio & MIDI Settings..."), {}, [this] { showAudioSettings(); });
+            {
+                auto& props = session.engine.getPropertyStorage().getPropertiesFile();
+                auto cur = props.getValue ("cadenzaLanguage", "auto");
+                PopupMenu langs;
+                for (auto [id, name] : { std::pair { "auto", "Automatic" }, { "en", "English" }, { "lt", "Lietuvi\xc5\xb3" } })
+                    langs.addItem (String (id) == "auto" ? TRANS (name) : String::fromUTF8 (name), true, cur == id, [&props, id = String (id)]
+                    {
+                        props.setValue ("cadenzaLanguage", id);
+                        props.saveIfNeeded();
+                        AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, "Cadenza",
+                                                          TRANS ("Cadenza will use the new language after a restart."));
+                    });
+                m.addSubMenu (TRANS ("Language"), langs);
+            }
+            item (TRANS ("Scan for Plugins (VST3/AU)..."), {}, [this] { showPluginScanner (session.engine); });
             if (edit != nullptr)
             {
-                item ("Metronome", "M", [edit] { edit->clickTrackEnabled = ! edit->clickTrackEnabled.get(); }, true, edit->clickTrackEnabled.get());
-                item ("Count-in One Bar When Recording", {}, [edit]
+                item (TRANS ("Metronome"), "M", [edit] { edit->clickTrackEnabled = ! edit->clickTrackEnabled.get(); }, true, edit->clickTrackEnabled.get());
+                item (TRANS ("Count-in One Bar When Recording"), {}, [edit]
                 {
                     edit->setCountInMode (edit->getCountInMode() == te::Edit::CountIn::none ? te::Edit::CountIn::oneBar : te::Edit::CountIn::none);
                 }, true, edit->getCountInMode() != te::Edit::CountIn::none);
@@ -195,9 +241,11 @@ public:
         }
         else if (index == 5)
         {
-            item ("Keyboard Shortcuts", {}, [] { showShortcuts(); });
-            item ("Cadenza on GitHub", {}, [] { URL ("https://github.com/SantaNarko/cadenza").launchInDefaultBrowser(); });
-            item ("About Cadenza", {}, [] { showAbout(); });
+            item (TRANS ("Welcome Guide"), {}, [this] { showWelcome(); });
+            item (TRANS ("Open the Demo Song"), {}, [this] { confirmUnsaved ([this] { session.createDemoSong(); }); });
+            item (TRANS ("Keyboard Shortcuts"), {}, [] { showShortcuts(); });
+            item (TRANS ("Cadenza on GitHub"), {}, [] { URL ("https://github.com/SantaNarko/cadenza").launchInDefaultBrowser(); });
+            item (TRANS ("About Cadenza"), {}, [] { showAbout(); });
         }
         return m;
     }
@@ -212,7 +260,7 @@ public:
 
     void openSong()
     {
-        chooser = std::make_unique<FileChooser> ("Open a song", Session::songsFolder(), "*.cadenza;*.tracktionedit");
+        chooser = std::make_unique<FileChooser> (TRANS ("Open a song"), Session::songsFolder(), "*.cadenza;*.tracktionedit");
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
                               [this] (const FileChooser& fc) { if (fc.getResult().existsAsFile()) openFile (fc.getResult()); });
     }
@@ -234,7 +282,7 @@ public:
 
     void saveAs (std::function<void()> then = {})
     {
-        chooser = std::make_unique<FileChooser> ("Save song as", session.getFile(), "*.cadenza");
+        chooser = std::make_unique<FileChooser> (TRANS ("Save song as"), session.getFile(), "*.cadenza");
         chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
                               [this, then] (const FileChooser& fc)
                               {
@@ -248,26 +296,26 @@ public:
 
     void exportSong (bool cycleOnly = false)
     {
-        auto def = File::getSpecialLocation (File::userMusicDirectory).getChildFile (session.getTitle() + ".wav");
-        chooser = std::make_unique<FileChooser> ("Export song", def, "*.wav;*.flac;*.ogg");
+        auto def = File::getSpecialLocation (File::userMusicDirectory).getChildFile (session.getTitle() + ".mp3");
+        chooser = std::make_unique<FileChooser> (TRANS ("Export song"), def, "*.mp3;*.wav;*.flac;*.ogg");
         chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
                               [this, cycleOnly] (const FileChooser& fc)
                               {
                                   auto f = fc.getResult();
                                   if (f == File()) return;
-                                  if (! f.hasFileExtension ("wav;flac;ogg")) f = f.withFileExtension (".wav");
+                                  if (! f.hasFileExtension ("wav;flac;ogg;mp3")) f = f.withFileExtension (".wav");
                                   if (session.exportTo (f, cycleOnly))
                                       f.revealToUser();
                                   else
-                                      AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, "Export",
-                                                                        "Nothing was exported - is the song empty?");
+                                      AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, TRANS ("Export"),
+                                                                        TRANS ("Nothing was exported - is the song empty?"));
                               });
     }
 
     void importFile()
     {
         auto* t = session.selectedTrack();
-        chooser = std::make_unique<FileChooser> ("Import", File::getSpecialLocation (File::userMusicDirectory),
+        chooser = std::make_unique<FileChooser> (TRANS ("Import"), File::getSpecialLocation (File::userMusicDirectory),
                                                  session.engine.getAudioFileFormatManager().readFormatManager.getWildcardForAllFormats() + ";*.mid;*.midi");
         chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
                               [this, t] (const FileChooser& fc)
@@ -290,9 +338,9 @@ public:
         if (! session.hasUnsavedChanges()) { then(); return; }
 
         auto opts = MessageBoxOptions().withIconType (MessageBoxIconType::QuestionIcon)
-                        .withTitle ("Save changes?")
-                        .withMessage ("Do you want to save the changes to \"" + session.getTitle() + "\"?")
-                        .withButton ("Save", 1).withButton ("Don't Save", 2).withButton ("Cancel", 0);
+                        .withTitle (TRANS ("Save changes?"))
+                        .withMessage (TRANS ("Do you want to save the changes to \"") + session.getTitle() + "\"?")
+                        .withButton (TRANS ("Save"), 1).withButton (TRANS ("Don't Save"), 2).withButton (TRANS ("Cancel"), 0);
         AlertWindow::showAsync (opts, [this, then] (int r)
         {
             if (r == 1)
@@ -313,8 +361,10 @@ private:
     std::unique_ptr<PianoRollPanel> pianoRoll;
     std::unique_ptr<MixerView> mixer;
     std::unique_ptr<MidiKeyboardComponent> keyboard;
+    std::unique_ptr<LibraryPanel> library;
+    std::unique_ptr<WelcomeGuide> welcome;
     std::unique_ptr<FileChooser> chooser;
-    bool mixerVisible = false, editorVisible = false, keyboardVisible = false;
+    bool mixerVisible = false, editorVisible = false, keyboardVisible = false, libraryVisible = false;
     int bottomHeight = 380;
 
     struct Divider : public Component
@@ -330,6 +380,7 @@ private:
 
     void clearViews()
     {
+        library.reset();
         keyboard.reset();
         mixer.reset();
         pianoRoll.reset();
@@ -350,6 +401,7 @@ private:
 
         transport = std::make_unique<TransportBar> (session, *vs);
         transport->mixer.onClick = [this] { toggleMixer(); };
+        transport->library.onClick = [this] { toggleLibrary(); };
         transport->editor.onClick = [this] { toggleEditor(); };
         transport->keys.onClick = [this] { toggleKeyboard(); };
         transport->follow.onClick = [this] { arrange->followPlayhead = transport->follow.getToggleState(); };
@@ -375,6 +427,14 @@ private:
             addChildComponent (*keyboard);
         }
 
+        library = std::make_unique<LibraryPanel> (session);
+        library->importHandler = [this] (te::AudioTrack& t, const File& f, te::TimePosition at)
+        {
+            TrackLane lane (*vs, &t);
+            lane.importFile (f, at);
+        };
+        addChildComponent (*library);
+
         addChildComponent (divider);
         divider.getH = [this] { return bottomHeight; };
         divider.onDrag = [this] (int h) { bottomHeight = h; resized(); };
@@ -388,6 +448,7 @@ private:
         if (view == "mixer") toggleMixer();
         if (view == "editor") Timer::callAfterDelay (300, [this] { toggleEditor(); });
         if (view == "keys") toggleKeyboard();
+        if (view == "library") toggleLibrary();
     }
 
     void updatePanels()
@@ -395,16 +456,19 @@ private:
         if (mixer) mixer->setVisible (mixerVisible);
         if (pianoRoll) pianoRoll->setVisible (! mixerVisible && editorVisible);
         if (keyboard) keyboard->setVisible (keyboardVisible);
+        if (library) library->setVisible (libraryVisible);
         if (transport)
         {
             transport->mixer.setToggleState (mixerVisible, dontSendNotification);
             transport->editor.setToggleState (editorVisible && ! mixerVisible, dontSendNotification);
             transport->keys.setToggleState (keyboardVisible, dontSendNotification);
+            transport->library.setToggleState (libraryVisible, dontSendNotification);
         }
         resized();
         menuItemsChanged();
     }
 
+    void toggleLibrary()  { libraryVisible = ! libraryVisible; updatePanels(); }
     void toggleMixer()    { mixerVisible = ! mixerVisible; if (mixerVisible) editorVisible = false; updatePanels(); }
     void toggleKeyboard()
     {
@@ -470,9 +534,9 @@ private:
             });
         }
         if (m.getNumItems() == 0)
-            m.addItem ("No audio inputs - check Options > Audio & MIDI Settings", false, false, [] {});
+            m.addItem (TRANS ("No audio inputs - check Options > Audio & MIDI Settings"), false, false, [] {});
         m.addSeparator();
-        m.addItem ("Audio & MIDI Settings...", [this] { showAudioSettings(); });
+        m.addItem (TRANS ("Audio & MIDI Settings..."), [this] { showAudioSettings(); });
         m.showMenuAsync ({});
     }
 
@@ -491,21 +555,20 @@ private:
 
     static void showShortcuts()
     {
-        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, "Keyboard shortcuts",
-            "Space - Play / Pause\nReturn - Go to start\nR - Record\nC - Cycle (loop)\nM - Metronome\n"
-            "E - Piano roll\nX - Mixer\nK - Musical typing (A S D F... play notes)\nZ - Zoom to fit\n\n"
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, TRANS ("Keyboard shortcuts"), TRANS ("Space - Play / Pause\nReturn - Go to start\nR - Record\nC - Cycle (loop)\nM - Metronome\n"
+            "A - Automation for the selected track\nY - Library (loops and your files)\nE - Piano roll\nX - Mixer\nK - Musical typing (A S D F... play notes)\nZ - Zoom to fit\n\n"
             "Ctrl/Cmd + Z - Undo,  + Shift - Redo\nCtrl/Cmd + T - Split at playhead\nCtrl/Cmd + D - Duplicate\n"
             "Ctrl/Cmd + S - Save\nCtrl/Cmd + B - Export\nDelete - Delete selection\n\n"
             "Ctrl/Cmd + mouse wheel - Zoom\nShift + mouse wheel - Scroll sideways\nAlt + drag a region - Copy it\n"
-            "Drag the top of the ruler - Set the cycle range");
+            "Drag the top of the ruler - Set the cycle range"));
     }
 
     static void showAbout()
     {
-        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, "About Cadenza",
-            String ("Cadenza ") + APP_VERSION + "\nA free, open-source music studio for Windows, macOS and Linux.\n\n"
-            "Made by SantaNarko. Licensed under the GNU AGPL v3.\n"
-            "Built with Tracktion Engine and JUCE.");
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, TRANS ("About Cadenza"),
+            String ("Cadenza ") + APP_VERSION + "\n" + TRANS ("A free, open-source music studio for Windows, macOS and Linux.") + "\n\n"
+            + TRANS ("Made by SantaNarko. Licensed under the GNU AGPL v3.") + "\n"
+            + TRANS ("Built with Tracktion Engine and JUCE.") + "\n" + TRANS ("Piano, strings, bass and harp samples: VSCO-2 CE (CC0)."));
     }
 
     void addRecent (const File& f)
@@ -585,11 +648,26 @@ public:
     const String getApplicationVersion() override { return APP_VERSION; }
     bool moreThanOneInstanceAllowed() override    { return false; }
 
+    // English, or Lithuanian when chosen (or when the computer is set to Lithuanian).
+    static void applyLanguage (PropertiesFile& props)
+    {
+        auto lang = props.getValue ("cadenzaLanguage", "auto");
+        if (lang == "auto")
+            lang = SystemStats::getUserLanguage().startsWithIgnoreCase ("lt") || SystemStats::getDisplayLanguage().startsWithIgnoreCase ("lt") ? "lt" : "en";
+        if (lang == "lt")
+        {
+            int size = 0;
+            if (auto* data = CadenzaSounds::getNamedResource ("lt_txt", size))
+                LocalisedStrings::setCurrentMappings (new LocalisedStrings (String::fromUTF8 (data, size), false));
+        }
+    }
+
     void initialise (const String& commandLine) override
     {
         LookAndFeel::setDefaultLookAndFeel (&lnf);
         engine = std::make_unique<te::Engine> ("Cadenza", std::make_unique<cadenza::CadenzaUIBehaviour>(), nullptr);
         engine->getPluginManager().setUsesSeparateProcessForScanning (true);
+        applyLanguage (engine->getPropertyStorage().getPropertiesFile());
         session = std::make_unique<cadenza::Session> (*engine);
 
         if (commandLine.startsWith ("--selftest"))
@@ -600,13 +678,22 @@ public:
             return;
         }
 
+        auto& props = engine->getPropertyStorage().getPropertiesFile();
+        const bool firstRun = ! props.getBoolValue ("cadenzaWelcomeShown", false);
         auto arg = File::getCurrentWorkingDirectory().getChildFile (commandLine.unquoted().trim());
         auto last = session->lastSong();
         if (commandLine.isNotEmpty() && arg.existsAsFile() && session->open (arg)) {}
+        else if (firstRun) session->createDemoSong();
         else if (last.existsAsFile() && session->open (last)) {}
         else session->newSong();
 
         window = std::make_unique<cadenza::MainWindow> (*session);
+        if (firstRun && window->main != nullptr)
+        {
+            props.setValue ("cadenzaWelcomeShown", true);
+            props.saveIfNeeded();
+            window->main->showWelcome();
+        }
     }
 
     void shutdown() override
@@ -639,6 +726,14 @@ private:
     bool runSelfTest (const String& outPath)
     {
         using namespace cadenza;
+        if (SystemStats::getEnvironmentVariable ("CADENZA_DEMO", {}).isNotEmpty())
+        {
+            session->createDemoSong();
+            MessageManager::getInstance()->runDispatchLoopUntil (2000);
+            const bool ok = session->exportTo (File (outPath), false);
+            std::cout << "SELFTEST demo export=" << (ok ? "ok" : "FAILED") << std::endl;
+            return ok;
+        }
         session->newSong();
         auto& edit = *session->getEdit();
         auto um = &edit.getUndoManager();
@@ -668,6 +763,27 @@ private:
             if (auto p = edit.getPluginCache().createNewPlugin (te::ReverbPlugin::xmlTypeName, {}))
                 t->pluginList.insertPlugin (p, 1, nullptr);
 
+        // automation: fade the keys out during the second bar
+        if (auto t = tracks[1])
+            if (auto vp = t->getVolumePlugin())
+            {
+                auto& curve = vp->volParam->getCurve();
+                curve.addPoint (bars (1), vp->volParam->getCurrentValue(), 0.0f, um);
+                curve.addPoint (bars (2), 0.0f, 0.0f, um);
+                t->state.setProperty ("cadenzaAuto", vp->itemID.toString() + "|" + vp->volParam->paramID, nullptr);
+            }
+
+        // a sampled instrument: piano chords on a new track
+        if (auto piano = session->addTrack (TrackKind::synth, {}, SystemStats::getEnvironmentVariable ("CADENZA_INSTR", "Piano")))
+            if (auto mc = piano->insertMIDIClip ("Piano", { bars (0), bars (2) }, nullptr))
+                for (auto n : { 48, 55, 64, 72 })
+                    mc->getSequence().addNote (n, te::BeatPosition::fromBeats (n == 72 ? 2.0 : 0.0), te::BeatDuration::fromBeats (2.0), 100, 0, um);
+
+        // FX bus: send the drums to a reverb bus
+        if (auto bus = session->addBus ("Reverb"); bus != nullptr && SystemStats::getEnvironmentVariable ("CADENZA_NOSEND", {}).isEmpty())
+            if (auto send = session->getOrCreateSend (*tracks[0], busNumberOf (*bus)))
+                send->setGainDb (0.0f);
+
         auto kick = DrumSynth::kitFolder().getChildFile ("Kick.wav");
         if (auto t = tracks[2])
             t->insertWaveClip ("Kick", kick, { { bars (1), bars (1) + 1s }, {} }, false);
@@ -692,14 +808,18 @@ private:
             peak = jmax (std::abs (lr[0].getStart()), lr[0].getEnd(), std::abs (lr[1].getStart()), lr[1].getEnd());
         }
 
+        auto mp3 = out.withFileExtension (".mp3");
+        const bool mp3ok = session->exportTo (mp3, false) && mp3.getSize() > 20000;
+        std::cout << "SELFTEST mp3=" << (mp3ok ? "ok" : "FAILED") << " size=" << mp3.getSize() << std::endl;
+
         // save/reload round trip
         auto song = File::getSpecialLocation (File::tempDirectory).getChildFile ("selftest.cadenza");
         session->saveAs (song);
-        const bool reopened = session->open (song) && te::getAudioTracks (*session->getEdit()).size() == 3;
+        const bool reopened = session->open (song) && te::getAudioTracks (*session->getEdit()).size() == 5;
 
         std::cout << "SELFTEST export=" << (ok ? "ok" : "FAILED") << " length=" << secs << "s peak=" << peak
                   << " reopen=" << (reopened ? "ok" : "FAILED") << " file=" << out.getFullPathName() << std::endl;
-        return ok && peak > 0.05f && secs > 3.0 && reopened;
+        return ok && mp3ok && peak > 0.05f && secs > 3.0 && reopened;
     }
     std::unique_ptr<te::Engine> engine;
     std::unique_ptr<cadenza::Session> session;

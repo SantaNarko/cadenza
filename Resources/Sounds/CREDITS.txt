@@ -1,0 +1,3 @@
+Piano, strings, upright bass and harp samples: Versilian Studios Chamber Orchestra 2 Community Edition
+(VSCO-2 CE), https://github.com/sgossner/VSCO-2-CE, released under CC0 1.0 (public domain).
+Upright piano sampled by Simon Dalzell of Ivy Audio. Trimmed, normalised and converted to Ogg Vorbis for Cadenza.

@@ -24,15 +24,23 @@
   and drag them onto other tracks. Everything snaps to a grid (bar, beat, 1/8, 1/16 or off).
 - **Piano roll**: draw, move, resize and delete notes, edit velocities and quantize. On drum tracks, every row is
   named (Kick, Snare, Hats...).
+- **Step sequencer**: program drums on a 16-step grid, or switch back to the piano roll at any time.
 - **Built-in instruments**:
-  - **Cadenza Synth**, a 4-oscillator synth with presets: Soft Keys, Warm Pad, Deep Bass, Bright Lead, Pluck,
-    Strings and Organ.
+  - **Sampled instruments**: Piano, Strings, Harp, Upright Bass, Acoustic Guitar and Electric Bass.
+  - **Cadenza Synth**, a 4-oscillator synth with 13 presets (Soft Keys, Warm Pad, Deep Bass, Bright Lead, Pluck,
+    Organ and more).
   - **Cadenza Drum Kit**, 12 drum sounds that are synthesised by the app itself, so they are free to use.
+- **Automation**: draw volume, pan and effect changes over time (press **A** on a track).
+- **Loop and sound library**: drag ready-made drum, bass, chord and melody loops onto your song, preview them,
+  or browse your own sound files (press **L**).
 - **Mixer**: channel strips with level meters, faders, pan and effect slots, plus a master channel.
+- **Groups and sends**: group tracks so their faders move together, and send them to shared reverb or delay buses.
 - **Effects**: EQ, compressor, reverb, delay, chorus, phaser, filter and pitch shift.
 - **Plugins**: load your own **VST3** (and **AU** on macOS) instruments and effects.
 - **Import**: drop WAV, AIFF, FLAC, OGG, MP3 or MIDI files straight onto a track.
-- **Export**: save the whole song, or just the cycle range, as **WAV**, **FLAC** or **OGG**.
+- **Export**: save the whole song, or just the cycle range, as **WAV**, **MP3**, **FLAC** or **OGG**.
+- **English and Lithuanian**: change the language in the View menu.
+- **Welcome guide and demo song** the first time you open Cadenza.
 - **Undo and redo** for everything, plus a cycle (loop) range, tempo and time-signature settings, and
   follow-playhead.
 
@@ -107,3 +115,9 @@ engine behind the Waveform DAW, and [JUCE](https://juce.com). The code is organi
 
 Cadenza is free software under the **GNU Affero General Public License v3.0**; see [LICENSE](LICENSE).
 Tracktion Engine is used under the GPLv3 and JUCE under the AGPLv3.
+
+## Credits
+
+- Sampled instruments come from the [VSCO-2 Community Edition](https://github.com/sgossner/VSCO-2-CE) library (CC0).
+- MP3 export uses the [shine](https://github.com/toots/shine) encoder (LGPL).
+- Audio engine: [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) (GPLv3) and [JUCE](https://juce.com) (AGPLv3).

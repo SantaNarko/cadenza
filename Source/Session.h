@@ -2,6 +2,8 @@
 #pragma once
 #include "Common.h"
 #include "Instruments.h"
+#include "Mp3Export.h"
+#include "Loops.h"
 
 namespace cadenza
 {
@@ -41,7 +43,7 @@ public:
     //==============================================================================
     void newSong()
     {
-        auto f = songsFolder().getNonexistentChildFile ("Untitled Song", ".cadenza", false);
+        auto f = songsFolder().getNonexistentChildFile (TRANS ("Untitled Song"), ".cadenza", false);
         closeEdit();
         file = f;
         untitled = true;
@@ -55,12 +57,68 @@ public:
         ts.getTimeSig (0)->setStringTimeSig ("4/4");
 
         // a ready-to-play starting point: drums, a synth and an audio track
-        addTrack (TrackKind::drums, "Drums");
-        addTrack (TrackKind::synth, "Keys");
-        addTrack (TrackKind::audio, "Audio 1");
+        addTrack (TrackKind::drums, TRANS ("Drums"));
+        addTrack (TrackKind::synth, TRANS ("Keys"));
+        addTrack (TrackKind::audio, TRANS ("Audio") + " 1");
         edit->getUndoManager().clearUndoHistory();
         edit->getTransport().setPosition (0s);
         sendChangeMessage();
+    }
+
+    // A short song that shows what Cadenza can do: drums, bass, piano, strings, a lead and a reverb bus.
+    File createDemoSong()
+    {
+        auto f = songsFolder().getChildFile (TRANS ("Cadenza Demo") + ".cadenza");
+        closeEdit();
+        file = f;
+        untitled = false;
+        edit = te::createEmptyEdit (engine, f);
+        for (auto t : te::getAudioTracks (*edit))
+            edit->deleteTrack (t);
+        prepareEdit();
+        edit->tempoSequence.getTempo (0)->setBpm (112.0);
+        edit->tempoSequence.getTimeSig (0)->setStringTimeSig ("4/4");
+
+        auto& ts = edit->tempoSequence;
+        auto bar = [&ts] (double b) { return ts.toTime (te::BeatPosition::fromBeats (b * 4.0)); };
+        auto put = [&] (te::AudioTrack* t, const char* loopId, double fromBar, int times)
+        {
+            if (t == nullptr) return;
+            if (auto* l = LoopLibrary::find (loopId))
+                for (int i = 0; i < times; ++i)
+                    LoopLibrary::insert (*l, *t, bar (fromBar + i * l->lengthBeats / 4.0));
+        };
+
+        auto drums   = addTrack (TrackKind::drums, TRANS ("Drums"));
+        auto bass    = addTrack (TrackKind::synth, TRANS ("Electric Bass"), "Electric Bass");
+        auto piano   = addTrack (TrackKind::synth, TRANS ("Piano"), "Piano");
+        auto strings = addTrack (TrackKind::synth, TRANS ("Strings"), "Strings");
+        auto lead    = addTrack (TrackKind::synth, "Lead", "Bright Lead");
+        auto reverb  = addBus ("Reverb");
+
+        put (drums, "d-simple", 0, 4);        // bars 1-4: simple beat
+        put (drums, "d-house", 4, 6);         // bars 5-16: fuller beat
+        put (bass, "b-pop", 4, 3);            // bars 5-16
+        put (piano, "c-pop", 0, 4);           // bars 1-16
+        put (strings, "c-strings", 8, 2);     // bars 9-16
+        put (lead, "m-lead", 12, 1);          // bars 13-16
+
+        if (reverb != nullptr)
+            for (auto [t, db] : { std::pair { piano, -10.0f }, { strings, -6.0f }, { lead, -8.0f }, { drums, -18.0f } })
+                if (t != nullptr)
+                    if (auto send = getOrCreateSend (*t, busNumberOf (*reverb)))
+                        send->setGainDb (db);
+
+        if (auto vp = bass ? bass->getVolumePlugin() : nullptr)  vp->setVolumeDb (-2.0f);
+        if (auto vp = lead ? lead->getVolumePlugin() : nullptr)  vp->setVolumeDb (-4.0f);
+
+        edit->getTransport().setLoopRange ({ 0s, bar (16) });
+        edit->getUndoManager().clearUndoHistory();
+        te::EditFileOperations (*edit).writeToFile (file, false);
+        edit->resetChangedStatus();
+        rememberLast();
+        sendChangeMessage();
+        return f;
     }
 
     bool open (const File& f)
@@ -112,6 +170,14 @@ public:
         if (edit == nullptr)
             return false;
 
+        if (out.hasFileExtension ("mp3"))
+        {
+            auto tmp = File::createTempFile (".wav");
+            const bool ok = exportTo (tmp, onlyLoopRange) && encodeMp3 (tmp, out, 192);
+            tmp.deleteFile();
+            return ok;
+        }
+
         edit->getTransport().stop (false, true);
         te::TimeRange range { 0s, edit->getLength() };
         if (onlyLoopRange)
@@ -141,11 +207,11 @@ public:
         else if (out.hasFileExtension ("ogg")) { p.audioFormat = fm.getOggFormat(); p.quality = 8; }
         else                                   p.audioFormat = fm.getWavFormat();
 
-        return te::Renderer::renderToFile ("Exporting", p).existsAsFile();
+        return te::Renderer::renderToFile (TRANS ("Exporting"), p).existsAsFile();
     }
 
     //==============================================================================
-    te::AudioTrack* addTrack (TrackKind kind, String name = {})
+    te::AudioTrack* addTrack (TrackKind kind, String name = {}, String instrument = {})
     {
         if (edit == nullptr)
             return nullptr;
@@ -158,20 +224,31 @@ public:
 
         const int colour = nextColour++;
         t->state.setProperty (colourIndexID, colour, nullptr);
-        t->state.setProperty (kindID, kind == TrackKind::synth ? "synth" : kind == TrackKind::drums ? "drums" : "audio", nullptr);
+        t->state.setProperty (kindID, kind == TrackKind::synth ? "synth" : kind == TrackKind::drums ? "drums"
+                                      : kind == TrackKind::bus ? "bus" : "audio", nullptr);
         t->setColour (Theme::trackColour (colour));
 
         if (name.isEmpty())
-            name = kind == TrackKind::drums ? "Drums" : kind == TrackKind::synth ? "Synth" : "Audio " + String (audioTracks.size() + 1);
+            name = kind == TrackKind::drums ? TRANS ("Drums") : kind == TrackKind::synth ? (instrument.isNotEmpty() ? TRANS (instrument) : TRANS ("Synth"))
+                                              : TRANS ("Audio") + " " + String (audioTracks.size() + 1);
         t->setName (name);
 
-        if (kind == TrackKind::synth)
+        if (kind == TrackKind::synth && getSampledInstrumentNames().contains (instrument))
+        {
+            if (auto p = edit->getPluginCache().createNewPlugin (te::SamplerPlugin::xmlTypeName, {}))
+            {
+                t->pluginList.insertPlugin (p, 0, nullptr);
+                if (auto s = dynamic_cast<te::SamplerPlugin*> (p.get()))
+                    setupSampledInstrument (*s, instrument);
+            }
+        }
+        else if (kind == TrackKind::synth)
         {
             if (auto p = edit->getPluginCache().createNewPlugin (te::FourOscPlugin::xmlTypeName, {}))
             {
                 t->pluginList.insertPlugin (p, 0, nullptr);
                 if (auto s = dynamic_cast<te::FourOscPlugin*> (p.get()))
-                    applySynthPreset (*s, "Soft Keys");
+                    applySynthPreset (*s, getSynthPresetNames().contains (instrument) ? instrument : String ("Soft Keys"));
             }
         }
         else if (kind == TrackKind::drums)
@@ -186,6 +263,73 @@ public:
 
         selection.selectOnly (t.get());
         return t.get();
+    }
+
+    // An FX bus: a track that receives "sends" from other tracks and runs one shared effect.
+    te::AudioTrack* addBus (const String& effect = "Reverb")
+    {
+        if (edit == nullptr) return nullptr;
+        int bus = 0;
+        for (auto t : te::getAudioTracks (*edit))
+            bus = jmax (bus, busNumberOf (*t) + 1);
+
+        auto t = addTrack (TrackKind::bus, TRANS (effect) + " " + TRANS ("Bus"));
+        if (t == nullptr) return nullptr;
+        edit->setAuxBusName (bus, effect);
+
+        if (auto ret = edit->getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
+        {
+            ret->state.setProperty (te::IDs::busNum, bus, nullptr);
+            t->pluginList.insertPlugin (ret, 0, nullptr);
+        }
+        const String type = effect == "Delay" ? te::DelayPlugin::xmlTypeName
+                          : effect == "Chorus" ? te::ChorusPlugin::xmlTypeName : te::ReverbPlugin::xmlTypeName;
+        if (auto fx = edit->getPluginCache().createNewPlugin (type, {}))
+            t->pluginList.insertPlugin (fx, 1, nullptr);
+        return t;
+    }
+
+    static te::AuxSendPlugin* findSend (te::AudioTrack& t, int bus)
+    {
+        for (auto p : t.pluginList.getPlugins())
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (p))
+                if (s->getBusNumber() == bus)
+                    return s;
+        return nullptr;
+    }
+
+    // Returns the send from this track to the bus, creating it (post-fader) if needed.
+    te::AuxSendPlugin* getOrCreateSend (te::AudioTrack& t, int bus)
+    {
+        if (auto s = findSend (t, bus)) return s;
+        auto p = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {});
+        if (p == nullptr) return nullptr;
+        p->state.setProperty (te::IDs::busNum, bus, nullptr);
+        int index = 0, i = 0;
+        for (auto existing : t.pluginList.getPlugins())
+        {
+            ++i;
+            if (dynamic_cast<te::VolumeAndPanPlugin*> (existing)) index = i;   // just after the fader
+        }
+        t.pluginList.insertPlugin (p, index, nullptr);
+        auto s = dynamic_cast<te::AuxSendPlugin*> (p.get());
+        if (s != nullptr) s->setGainDb (-60.0f);
+        return s;
+    }
+
+    void groupSelectedTracks()
+    {
+        auto tracks = selection.getItemsOfType<te::AudioTrack>();
+        if (tracks.size() < 2) return;
+        int g = 1;
+        for (auto t : te::getAudioTracks (*edit)) g = jmax (g, groupOf (*t) + 1);
+        for (auto t : tracks) t->state.setProperty (groupID, g, &edit->getUndoManager());
+    }
+
+    void ungroupSelectedTracks()
+    {
+        for (auto t : selection.getItemsOfType<te::AudioTrack>())
+            t->state.setProperty (groupID, 0, &edit->getUndoManager());
     }
 
     void deleteSelected()

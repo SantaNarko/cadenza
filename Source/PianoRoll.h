@@ -113,7 +113,7 @@ public:
         }
         g.setColour (Theme::textFaint);
         g.setFont (FontOptions (10.0f));
-        g.drawText ("Velocity", getLocalBounds().removeFromBottom (velH).removeFromLeft (keyW), Justification::centred);
+        g.drawText (TRANS ("Velocity"), getLocalBounds().removeFromBottom (velH).removeFromLeft (keyW), Justification::centred);
 
         // playhead
         auto& tr = clip->edit.getTransport();
@@ -462,8 +462,214 @@ private:
     void valueTreePropertyChanged (ValueTree&, const Identifier&) override { repaint(); }
 };
 
+
 //==============================================================================
-// The panel at the bottom: toolbar + note editor for one MIDI region.
+// Drum step sequencer: one row per drum sound, 16 steps per bar.
+// Click a cell to add or remove a hit; Shift-click for an accent.
+class StepGrid : public Component, private Timer, private ValueTree::Listener
+{
+public:
+    explicit StepGrid (te::MidiClip& c) : clip (&c)
+    {
+        clip->state.addListener (this);
+        startTimerHz (30);
+    }
+    ~StepGrid() override { if (clip != nullptr) clip->state.removeListener (this); }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (Theme::lane);
+        if (clip == nullptr) return;
+        auto& kit = drumKit();
+        const int rows = (int) kit.size();
+        const int steps = numSteps();
+        auto colour = clip->getTrack() != nullptr ? colourFor (*clip->getTrack()) : Theme::accent;
+        const float cellW = cellWidth(), cellH = cellHeight();
+
+        // current step while playing
+        auto beat = clip->getContentBeatAtTime (clip->edit.getTransport().getPosition()).inBeats();
+        const int playing = clip->edit.getTransport().isPlaying() ? (int) std::floor (beat / stepBeats) : -1;
+
+        for (int r = 0; r < rows; ++r)
+        {
+            // rows top to bottom: highest note first, so the kick is at the bottom like most drum machines
+            const auto& sound = kit[(size_t) (rows - 1 - r)];
+            auto rowArea = Rectangle<float> (0, (float) r * cellH, (float) labelW, cellH);
+            g.setColour (r % 2 ? Theme::panel : Theme::panelHi);
+            g.fillRect (rowArea);
+            g.setColour (Theme::text);
+            g.setFont (FontOptions (12.0f, Font::bold));
+            g.drawText (sound.name, rowArea.reduced (10, 0), Justification::centredLeft);
+
+            for (int st = 0; st < steps; ++st)
+            {
+                auto cell = Rectangle<float> ((float) labelW + (float) st * cellW, (float) r * cellH, cellW, cellH).reduced (2.0f);
+                const bool beatStart = st % 4 == 0;
+                auto* n = findNote (sound.note, st);
+                Colour bg = (st / 4) % 2 ? Theme::bg : Theme::laneAlt.brighter (0.05f);
+                if (st == playing) bg = bg.brighter (0.25f);
+                g.setColour (bg);
+                g.fillRoundedRectangle (cell, 3.0f);
+                if (n != nullptr)
+                {
+                    const float v = (float) n->getVelocity() / 127.0f;
+                    g.setColour (colour.withMultipliedBrightness (0.55f + 0.6f * v));
+                    g.fillRoundedRectangle (cell, 3.0f);
+                    if (n->getVelocity() >= 120)
+                    {
+                        g.setColour (Colours::white.withAlpha (0.8f));
+                        g.fillEllipse (cell.withSizeKeepingCentre (5, 5));
+                    }
+                }
+                if (beatStart)
+                {
+                    g.setColour (Theme::gridBar);
+                    g.drawVerticalLine ((int) cell.getX() - 2, (float) r * cellH, (float) (r + 1) * cellH);
+                }
+            }
+        }
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (clip == nullptr || e.x < labelW) return;
+        const int r = (int) (e.y / cellHeight());
+        const int st = (int) ((e.x - labelW) / cellWidth());
+        auto& kit = drumKit();
+        if (r < 0 || r >= (int) kit.size() || st < 0 || st >= numSteps()) return;
+
+        const int note = kit[(size_t) ((int) kit.size() - 1 - r)].note;
+        auto um = &clip->edit.getUndoManager();
+        um->beginNewTransaction();
+        if (auto* n = findNote (note, st))
+        {
+            paintMode = 0;
+            clip->getSequence().removeNote (*n, um);
+        }
+        else
+        {
+            paintMode = e.mods.isShiftDown() ? 2 : 1;
+            addHit (note, st, um);
+            if (auto t = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
+                t->playGuideNote (note, te::MidiChannel (1), 110, true, true, true);
+        }
+        lastCell = { r, st };
+        repaint();
+    }
+
+    // drag across cells to paint (or erase) several hits
+    void mouseDrag (const MouseEvent& e) override
+    {
+        if (clip == nullptr || e.x < labelW) return;
+        const int r = (int) (e.y / cellHeight());
+        const int st = (int) ((e.x - labelW) / cellWidth());
+        auto& kit = drumKit();
+        if (r < 0 || r >= (int) kit.size() || st < 0 || st >= numSteps() || Point<int> (r, st) == lastCell) return;
+        lastCell = { r, st };
+        const int note = kit[(size_t) ((int) kit.size() - 1 - r)].note;
+        auto um = &clip->edit.getUndoManager();
+        auto* n = findNote (note, st);
+        if (paintMode == 0 && n != nullptr) clip->getSequence().removeNote (*n, um);
+        else if (paintMode > 0 && n == nullptr) addHit (note, st, um);
+        repaint();
+    }
+
+    void clearAll()
+    {
+        if (clip == nullptr) return;
+        auto um = &clip->edit.getUndoManager();
+        um->beginNewTransaction();
+        auto notes = clip->getSequence().getNotes();
+        for (int i = notes.size(); --i >= 0;)
+            clip->getSequence().removeNote (*notes[i], um);
+    }
+
+    // a few starting points
+    void loadPattern (const String& name)
+    {
+        clearAll();
+        auto um = &clip->edit.getUndoManager();
+        const int steps = numSteps();
+        for (int st = 0; st < steps; ++st)
+        {
+            const int s16 = st % 16;
+            if (name == "Four on the Floor")
+            {
+                if (s16 % 4 == 0) addHit (36, st, um);
+                if (s16 == 4 || s16 == 12) addHit (39, st, um);
+                if (s16 % 4 == 2) addHit (46, st, um);
+                if (s16 % 2 == 1) addHit (42, st, um, 80);
+            }
+            else if (name == "Hip-Hop")
+            {
+                if (s16 == 0 || s16 == 7 || s16 == 10) addHit (36, st, um);
+                if (s16 == 4 || s16 == 12) addHit (38, st, um, 120);
+                if (s16 % 2 == 0) addHit (42, st, um, s16 % 4 == 0 ? 100 : 75);
+            }
+            else if (name == "Rock")
+            {
+                if (s16 == 0 || s16 == 8 || s16 == 10) addHit (36, st, um);
+                if (s16 == 4 || s16 == 12) addHit (38, st, um, 120);
+                if (s16 % 2 == 0) addHit (42, st, um);
+                if (st == 0) addHit (49, st, um);
+            }
+            else if (name == "Trap")
+            {
+                if (s16 == 0 || s16 == 6 || s16 == 11) addHit (36, st, um);
+                if (s16 == 8) addHit (39, st, um, 120);
+                addHit (42, st, um, s16 % 2 ? 70 : 100);
+            }
+        }
+        repaint();
+    }
+
+    void setClip (te::MidiClip* c)
+    {
+        if (clip != nullptr) clip->state.removeListener (this);
+        clip = c;
+        if (clip != nullptr) clip->state.addListener (this);
+        repaint();
+    }
+
+private:
+    te::MidiClip::Ptr clip;
+    static constexpr int labelW = 110;
+    static constexpr double stepBeats = 0.25;
+    int paintMode = 1;
+    Point<int> lastCell { -1, -1 };
+
+    int numSteps() const
+    {
+        auto beats = clip->getContentBeatAtTime (clip->getPosition().getEnd()).inBeats();
+        return jlimit (4, 128, (int) std::ceil (beats / stepBeats - 1e-6));
+    }
+    float cellWidth() const  { return jmax (14.0f, (float) (getWidth() - labelW) / (float) numSteps()); }
+    float cellHeight() const { return (float) getHeight() / (float) drumKit().size(); }
+
+    te::MidiNote* findNote (int note, int step) const
+    {
+        const double s = step * stepBeats;
+        for (auto n : clip->getSequence().getNotes())
+            if (n->getNoteNumber() == note && std::abs (n->getStartBeat().inBeats() - s) < stepBeats * 0.5)
+                return n;
+        return nullptr;
+    }
+
+    void addHit (int note, int step, juce::UndoManager* um, int velocity = -1)
+    {
+        if (velocity < 0) velocity = paintMode == 2 ? 127 : 100;
+        clip->getSequence().addNote (note, te::BeatPosition::fromBeats (step * stepBeats),
+                                     te::BeatDuration::fromBeats (stepBeats), velocity, 0, um);
+    }
+
+    void timerCallback() override { if (clip != nullptr && clip->edit.getTransport().isPlaying()) repaint(); }
+    void valueTreeChildAdded (ValueTree&, ValueTree&) override            { repaint(); }
+    void valueTreeChildRemoved (ValueTree&, ValueTree&, int) override     { repaint(); }
+    void valueTreePropertyChanged (ValueTree&, const Identifier&) override { repaint(); }
+};
+
+//==============================================================================
+// The panel at the bottom: toolbar + note editor (or step grid for drums) for one MIDI region.
 class PianoRollPanel : public Component
 {
 public:
@@ -472,7 +678,7 @@ public:
         title.setFont (FontOptions (13.0f, Font::bold));
         addAndMakeVisible (title);
 
-        grid.addItemList ({ "1/4", "1/8", "1/16", "1/32", "Off" }, 1);
+        grid.addItemList ({ "1/4", "1/8", "1/16", "1/32", TRANS ("Off") }, 1);
         grid.setSelectedId (3, dontSendNotification);
         grid.onChange = [this]
         {
@@ -484,7 +690,25 @@ public:
         quantize.onClick = [this] { if (editor != nullptr) editor->quantizeSelectedOrAll(); };
         addAndMakeVisible (close);
         close.onClick = [this] { if (onClose) onClose(); };
-        hint.setText ("Click: add note  -  Drag: move  -  Drag end: length  -  Double/right-click: delete  -  Ctrl+wheel: zoom",
+
+        for (auto* b : { &rollMode, &stepMode }) { addChildComponent (b); b->setClickingTogglesState (false); }
+        rollMode.onClick = [this] { showSteps = false; update(); };
+        stepMode.onClick = [this] { showSteps = true; update(); };
+        patterns.addItemList ({ "Four on the Floor", "Hip-Hop", "Rock", "Trap", TRANS ("Clear") }, 1);
+        patterns.setTextWhenNothingSelected (TRANS ("Patterns..."));
+        patterns.onChange = [this]
+        {
+            if (steps != nullptr)
+            {
+                static const char* names[] = { "Four on the Floor", "Hip-Hop", "Rock", "Trap" };
+                const int id = patterns.getSelectedId();
+                if (id == 5) steps->clearAll();
+                else if (id >= 1 && id <= 4) steps->loadPattern (names[id - 1]);
+            }
+            patterns.setSelectedId (0, dontSendNotification);
+        };
+        addChildComponent (patterns);
+        hint.setText (TRANS ("Click: add note  -  Drag: move  -  Drag end: length  -  Double/right-click: delete  -  Ctrl+wheel: zoom"),
                       dontSendNotification);
         hint.setColour (Label::textColourId, Theme::textFaint);
         hint.setFont (FontOptions (11.5f));
@@ -496,14 +720,23 @@ public:
     void setClip (te::MidiClip* c)
     {
         editor.reset();
+        steps.reset();
+        isDrums = false;
         if (c != nullptr)
         {
             editor = std::make_unique<NoteEditor> (*c);
             grid.onChange();
-            addAndMakeVisible (*editor);
+            addChildComponent (*editor);
+            isDrums = c->getTrack() != nullptr && getKind (*c->getTrack()) == TrackKind::drums;
+            if (isDrums)
+            {
+                steps = std::make_unique<StepGrid> (*c);
+                addChildComponent (*steps);
+            }
+            showSteps = isDrums;
             title.setText (c->getName() + (c->getTrack() ? "  -  " + c->getTrack()->getName() : String()), dontSendNotification);
         }
-        resized();
+        update();
     }
 
     te::MidiClip* getClip() { return editor ? editor->getClip() : nullptr; }
@@ -513,11 +746,11 @@ public:
         g.fillAll (Theme::panel);
         g.setColour (Colours::black.withAlpha (0.6f));
         g.drawHorizontalLine (0, 0, (float) getWidth());
-        if (editor == nullptr)
+        if (editor == nullptr && steps == nullptr)
         {
             g.setColour (Theme::textDim);
             g.setFont (FontOptions (14.0f));
-            g.drawText ("Double-click a MIDI region to edit its notes - or double-click an empty spot on an instrument track to make one.",
+            g.drawText (TRANS ("Double-click a MIDI region to edit its notes - or double-click an empty spot on an instrument track to make one."),
                         getLocalBounds().withTrimmedTop (34), Justification::centred);
         }
     }
@@ -526,21 +759,55 @@ public:
     {
         auto r = getLocalBounds();
         auto bar = r.removeFromTop (34).reduced (8, 5);
-        title.setBounds (bar.removeFromLeft (240));
+        title.setBounds (bar.removeFromLeft (220));
+        if (isDrums)
+        {
+            rollMode.setBounds (bar.removeFromLeft (90));
+            bar.removeFromLeft (4);
+            stepMode.setBounds (bar.removeFromLeft (110));
+            bar.removeFromLeft (10);
+        }
         close.setBounds (bar.removeFromRight (60));
         bar.removeFromRight (8);
-        quantize.setBounds (bar.removeFromRight (80));
-        bar.removeFromRight (6);
-        grid.setBounds (bar.removeFromRight (80));
+        if (showSteps && isDrums)
+            patterns.setBounds (bar.removeFromRight (150));
+        else
+        {
+            quantize.setBounds (bar.removeFromRight (80));
+            bar.removeFromRight (6);
+            grid.setBounds (bar.removeFromRight (80));
+        }
         hint.setBounds (bar);
-        if (editor != nullptr)
-            editor->setBounds (r);
+        if (editor != nullptr) editor->setBounds (r);
+        if (steps != nullptr) steps->setBounds (r);
+    }
+
+    void update()
+    {
+        const bool st = showSteps && steps != nullptr;
+        if (editor) editor->setVisible (! st);
+        if (steps) steps->setVisible (st);
+        rollMode.setVisible (isDrums);
+        stepMode.setVisible (isDrums);
+        rollMode.setToggleState (! st, dontSendNotification);
+        stepMode.setToggleState (st, dontSendNotification);
+        patterns.setVisible (st);
+        quantize.setVisible (! st);
+        grid.setVisible (! st);
+        hint.setText (st ? TRANS ("Click a cell to add or remove a hit  -  Shift-click: accent  -  Drag to paint")
+                         : TRANS ("Click: add note  -  Drag: move  -  Drag end: length  -  Double/right-click: delete  -  Ctrl+wheel: zoom"),
+                      dontSendNotification);
+        resized();
+        repaint();
     }
 
 private:
     Label title, hint;
     ComboBox grid;
-    TextButton quantize { "Quantize" }, close { "Close" };
+    TextButton quantize { TRANS ("Quantize") }, close { TRANS ("Close") }, rollMode { TRANS ("Piano Roll") }, stepMode { TRANS ("Step Sequencer") };
+    ComboBox patterns;
     std::unique_ptr<NoteEditor> editor;
+    std::unique_ptr<StepGrid> steps;
+    bool isDrums = false, showSteps = false;
 };
 } // namespace cadenza

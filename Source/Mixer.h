@@ -67,7 +67,16 @@ public:
         fader.setSkewFactorFromMidPoint (-12.0);
         fader.setDoubleClickReturnValue (true, 0.0);
         fader.textFromValueFunction = [] (double d) { return d <= -59.9 ? String ("-inf") : String (d, 1) + " dB"; };
-        fader.onValueChange = [this] { if (volumePlugin) volumePlugin->setVolumeDb ((float) fader.getValue()); };
+        fader.onValueChange = [this]
+        {
+            if (volumePlugin == nullptr) return;
+            if (track == nullptr) { volumePlugin->setVolumeDb ((float) fader.getValue()); return; }
+            const float delta = (float) fader.getValue() - volumePlugin->getVolumeDb();
+            forGroup (*track, [delta] (te::AudioTrack& t)
+            {
+                if (auto v = t.getVolumePlugin()) v->setVolumeDb (jlimit (-60.0f, 6.0f, v->getVolumeDb() + delta));
+            });
+        };
         addAndMakeVisible (fader);
 
         pan.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
@@ -88,7 +97,7 @@ public:
         else if (auto epc = edit.getCurrentPlaybackContext())
             meter.attach (epc->masterLevels);
 
-        name.setText (track ? track->getName() : "Stereo Out", dontSendNotification);
+        name.setText (track ? track->getName() : TRANS ("Stereo Out"), dontSendNotification);
         name.setJustificationType (Justification::centred);
         name.setFont (FontOptions (12.0f, Font::bold));
         addAndMakeVisible (name);
@@ -98,8 +107,8 @@ public:
             for (auto* b : { &mute, &solo }) addAndMakeVisible (b);
             mute.setColour (TextButton::buttonOnColourId, Theme::mute);
             solo.setColour (TextButton::buttonOnColourId, Theme::solo);
-            mute.onClick = [this] { track->setMute (! track->isMuted (false)); };
-            solo.onClick = [this] { track->setSolo (! track->isSolo (false)); };
+            mute.onClick = [this] { const bool m = ! track->isMuted (false); forGroup (*track, [m] (te::AudioTrack& t) { t.setMute (m); }); };
+            solo.onClick = [this] { const bool so = ! track->isSolo (false); forGroup (*track, [so] (te::AudioTrack& t) { t.setSolo (so); }); };
 
             if (isInstrument (*track))
             {
@@ -109,7 +118,7 @@ public:
         }
 
         addAndMakeVisible (addFx);
-        addFx.setTooltip ("Add an effect");
+        addFx.setTooltip (TRANS ("Add an effect"));
         addFx.onClick = [this] { showEffectMenu (*session.getEdit(), *pluginList, effectInsertIndex(), &addFx); };
 
         pluginList->state.addListener (this);
@@ -150,7 +159,13 @@ public:
             r.removeFromTop (3);
         }
         addFx.setBounds (r.removeFromTop (22));
-        r.removeFromTop (8);
+        r.removeFromTop (6);
+        for (auto* k : sends)
+        {
+            k->setBounds (r.removeFromTop (26));
+            r.removeFromTop (2);
+        }
+        r.removeFromTop (4);
 
         pan.setBounds (r.removeFromTop (40).withSizeKeepingCentre (40, 40));
         r.removeFromTop (4);
@@ -173,8 +188,10 @@ private:
     Slider fader, pan;
     Meter meter;
     Label name;
-    TextButton mute { "M" }, solo { "S" }, addFx { "+ Effect" }, instrument;
+    TextButton mute { "M" }, solo { "S" }, addFx { TRANS ("+ Effect") }, instrument;
     OwnedArray<TextButton> slots;
+    struct SendKnob;
+    OwnedArray<SendKnob> sends;
 
     // effects go before the track's own volume/meter plugins
     int effectInsertIndex()
@@ -192,10 +209,11 @@ private:
     void buildSlots()
     {
         slots.clear();
-        instrument.setButtonText ("Instrument");
+        instrument.setButtonText (TRANS ("Instrument"));
         for (auto p : pluginList->getPlugins())
         {
-            if (dynamic_cast<te::VolumeAndPanPlugin*> (p) || dynamic_cast<te::LevelMeterPlugin*> (p))
+            if (dynamic_cast<te::VolumeAndPanPlugin*> (p) || dynamic_cast<te::LevelMeterPlugin*> (p)
+                || dynamic_cast<te::AuxSendPlugin*> (p) || dynamic_cast<te::AuxReturnPlugin*> (p))
                 continue;
 
             if (p->isSynth())
@@ -204,8 +222,8 @@ private:
                 instrument.onClick = [this, pp = te::Plugin::Ptr (p)] (void)
                 {
                     PopupMenu m;
-                    m.addItem ("Open", [pp] { pp->showWindowExplicitly(); });
-                    m.addItem ("Change Instrument...", [this] { showInstrumentMenu (*track, &instrument); });
+                    m.addItem (TRANS ("Open"), [pp] { pp->showWindowExplicitly(); });
+                    m.addItem (TRANS ("Change Instrument..."), [this] { showInstrumentMenu (*track, &instrument); });
                     m.showMenuAsync (PopupMenu::Options().withTargetComponent (instrument));
                 };
                 continue;
@@ -213,14 +231,14 @@ private:
 
             auto* b = slots.add (new TextButton (displayName (*p)));
             b->setColour (TextButton::buttonColourId, p->isEnabled() ? Theme::accent.withAlpha (0.35f) : Theme::panelHi);
-            b->setTooltip ("Click to open, right-click for more");
+            b->setTooltip (TRANS ("Click to open, right-click for more"));
             b->onClick = [this, pp = te::Plugin::Ptr (p), b]
             {
                 if (ModifierKeys::currentModifiers.isPopupMenu())
                 {
                     PopupMenu m;
-                    m.addItem (pp->isEnabled() ? "Bypass" : "Enable", [pp] { pp->setEnabled (! pp->isEnabled()); });
-                    m.addItem ("Remove", [pp] { pp->deleteFromParent(); });
+                    m.addItem (pp->isEnabled() ? TRANS ("Bypass") : TRANS ("Enable"), [pp] { pp->setEnabled (! pp->isEnabled()); });
+                    m.addItem (TRANS ("Remove"), [pp] { pp->deleteFromParent(); });
                     m.showMenuAsync (PopupMenu::Options().withTargetComponent (b));
                 }
                 else
@@ -228,8 +246,70 @@ private:
             };
             addAndMakeVisible (b);
         }
+        buildSends();
         resized();
     }
+
+    // One knob per FX bus: how much of this track goes to that bus.
+    void buildSends()
+    {
+        sends.clear();
+        if (track == nullptr || isBus (*track)) return;
+        for (auto t : te::getAudioTracks (*session.getEdit()))
+        {
+            const int bus = busNumberOf (*t);
+            if (bus < 0) continue;
+            auto* knob = sends.add (new SendKnob (session, *track, bus, t->getName()));
+            addAndMakeVisible (knob);
+        }
+    }
+
+    struct SendKnob : public Component, private Timer
+    {
+        SendKnob (Session& s, te::AudioTrack& t, int b, const String& busName) : session (s), track (t), bus (b)
+        {
+            knob.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+            knob.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
+            knob.setRange (-60.0, 6.0, 0.1);
+            knob.setSkewFactorFromMidPoint (-12.0);
+            knob.setDoubleClickReturnValue (true, -60.0);
+            knob.setColour (Slider::rotarySliderFillColourId, Theme::accent2);
+            knob.setPopupDisplayEnabled (true, true, nullptr);
+            knob.textFromValueFunction = [] (double d) { return d <= -59.9 ? String (TRANS ("off")) : String (d, 1) + " dB"; };
+            knob.onDragStart = [this] { session.getEdit()->getUndoManager().beginNewTransaction(); };
+            knob.onValueChange = [this]
+            {
+                if (auto send = session.getOrCreateSend (track, bus))
+                    send->setGainDb ((float) knob.getValue());
+            };
+            addAndMakeVisible (knob);
+            label.setText (busName, dontSendNotification);
+            label.setFont (FontOptions (11.0f));
+            label.setColour (Label::textColourId, Theme::textDim);
+            addAndMakeVisible (label);
+            sync();
+            startTimerHz (5);
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            knob.setBounds (r.removeFromLeft (26));
+            label.setBounds (r);
+        }
+        void sync()
+        {
+            if (knob.isMouseButtonDown()) return;
+            auto* send = Session::findSend (track, bus);
+            knob.setValue (send ? send->getGainDb() : -60.0, dontSendNotification);
+        }
+        void timerCallback() override { sync(); }
+
+        Session& session;
+        te::AudioTrack& track;
+        int bus;
+        Slider knob;
+        Label label;
+    };
 
     void timerCallback() override
     {
