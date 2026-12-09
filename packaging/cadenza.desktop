@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Cadenza
+GenericName=Music Studio
+Comment=Free, open-source music studio: record, compose, mix
+Exec=Cadenza %f
+Icon=cadenza
+Categories=AudioVideo;Audio;Midi;Sequencer;Music;
+MimeType=application/x-cadenza;
+Terminal=false

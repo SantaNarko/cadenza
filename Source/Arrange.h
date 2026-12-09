@@ -1,0 +1,1047 @@
+/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+    The arrange window: ruler, track headers, lanes with clips, playhead.
+    The waveform and recording drawing is adapted from the Tracktion Engine examples (GPLv3). */
+#pragma once
+#include "Common.h"
+#include "ViewState.h"
+#include "Session.h"
+
+namespace cadenza
+{
+//==============================================================================
+// Bars and beats along the top. Click to move the playhead, drag in the top
+// strip to set the loop (cycle) range like in Logic.
+class Ruler : public Component, private ChangeListener, private Timer
+{
+public:
+    explicit Ruler (ViewState& v) : vs (v)
+    {
+        vs.addChangeListener (this);
+        startTimerHz (10);
+    }
+    ~Ruler() override { vs.removeChangeListener (this); }
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (Theme::panel);
+        auto& ts = vs.edit.tempoSequence;
+        auto& transport = vs.edit.getTransport();
+
+        // loop strip
+        auto strip = getLocalBounds().removeFromTop (10);
+        g.setColour (Theme::bg);
+        g.fillRect (strip);
+        auto loop = transport.getLoopRange();
+        if (loop.getLength() > 0s)
+        {
+            auto x1 = vs.timeToX (loop.getStart()), x2 = vs.timeToX (loop.getEnd());
+            g.setColour (Theme::loop.withAlpha (transport.looping ? 0.9f : 0.35f));
+            g.fillRoundedRectangle (Rectangle<int> (x1, strip.getY() + 1, x2 - x1, strip.getHeight() - 2).toFloat(), 3.0f);
+        }
+
+        const int beatsPerBar = jmax (1, ts.getTimeSig (0)->numerator.get());
+        const double pxPerBeat = vs.durationToPixels (ts.toTime (te::BeatPosition::fromBeats (1.0)) - ts.toTime (te::BeatPosition()));
+        int barStep = 1;
+        while (pxPerBeat * beatsPerBar * barStep < 56.0) barStep *= 2;
+
+        const auto startBeat = jmax (0.0, std::floor (ts.toBeats (vs.viewStart).inBeats()));
+        const auto endBeat = ts.toBeats (vs.xToTime (getWidth())).inBeats() + 1;
+
+        g.setFont (FontOptions (11.5f));
+        for (double b = startBeat - std::fmod (startBeat, beatsPerBar); b <= endBeat; b += 1.0)
+        {
+            const int bar = (int) (b / beatsPerBar);
+            const bool isBar = std::fmod (b, beatsPerBar) == 0.0;
+            const int x = vs.timeToX (ts.toTime (te::BeatPosition::fromBeats (b)));
+
+            if (isBar && bar % barStep == 0)
+            {
+                g.setColour (Theme::textDim);
+                g.drawVerticalLine (x, 12.0f, (float) getHeight());
+                g.drawText (String (bar + 1), x + 4, 11, 40, getHeight() - 12, Justification::centredLeft);
+            }
+            else if (pxPerBeat > 14.0)
+            {
+                g.setColour (Theme::textFaint);
+                g.drawVerticalLine (x, (float) getHeight() - 6.0f, (float) getHeight());
+            }
+        }
+
+        // playhead marker
+        auto px = (float) vs.timeToX (transport.getPosition());
+        Path tri;
+        tri.addTriangle (px - 6, (float) getHeight() - 9, px + 6, (float) getHeight() - 9, px, (float) getHeight());
+        g.setColour (Theme::playhead);
+        g.fillPath (tri);
+
+        g.setColour (Colours::black.withAlpha (0.5f));
+        g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        auto& transport = vs.edit.getTransport();
+        if (e.y <= 11)
+        {
+            draggingLoop = true;
+            loopAnchor = vs.snapTime (vs.xToTime (e.x), true);
+            if (e.getNumberOfClicks() > 1)
+            {
+                transport.looping = ! transport.looping.get();
+                draggingLoop = false;
+            }
+        }
+        else
+        {
+            transport.setUserDragging (true);
+            transport.setPosition (vs.snapTime (vs.xToTime (e.x)));
+        }
+        repaint();
+    }
+
+    void mouseDrag (const MouseEvent& e) override
+    {
+        auto& transport = vs.edit.getTransport();
+        if (draggingLoop)
+        {
+            auto t = vs.snapTime (vs.xToTime (e.x), true);
+            if (t != loopAnchor)
+            {
+                transport.setLoopRange ({ jmin (t, loopAnchor), jmax (t, loopAnchor) });
+                transport.looping = true;
+            }
+        }
+        else
+        {
+            transport.setPosition (vs.xToTime (jmax (0, e.x)));
+        }
+        repaint();
+    }
+
+    void mouseUp (const MouseEvent&) override
+    {
+        draggingLoop = false;
+        vs.edit.getTransport().setUserDragging (false);
+    }
+
+private:
+    ViewState& vs;
+    bool draggingLoop = false;
+    te::TimePosition loopAnchor;
+
+    void changeListenerCallback (ChangeBroadcaster*) override { repaint(); }
+    void timerCallback() override { repaint(); }
+};
+
+//==============================================================================
+class ClipComponent : public Component
+{
+public:
+    ClipComponent (ViewState& v, te::Clip::Ptr c) : vs (v), clip (c)
+    {
+        if (auto wac = dynamic_cast<te::WaveAudioClip*> (clip.get()))
+        {
+            te::AudioFile af (wac->getPlaybackFile());
+            if (af.isValid() || af.getFile().existsAsFile())
+                thumb = std::make_unique<te::SmartThumbnail> (vs.edit.engine, af, *this, &vs.edit);
+        }
+        setRepaintsOnMouseActivity (true);
+    }
+
+    te::Clip& getClip()   { return *clip; }
+
+    void paint (Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f, 1.0f);
+        auto colour = clip->getColour();
+        if (auto t = clip->getTrack()) colour = colourFor (*t);
+        const bool selected = vs.selection.isSelected (clip.get());
+        const bool muted = clip->isMuted();
+
+        g.setColour (colour.withAlpha (muted ? 0.15f : 0.32f));
+        g.fillRoundedRectangle (r, 4.0f);
+
+        auto title = r.removeFromTop (15.0f);
+        g.setColour (colour.withAlpha (muted ? 0.35f : 0.85f));
+        g.fillRoundedRectangle (title.withHeight (title.getHeight() + 4), 4.0f);
+        g.setColour (Colours::black.withAlpha (0.8f));
+        g.setFont (FontOptions (11.0f, Font::bold));
+        g.drawText (clip->getName(), title.reduced (5, 0), Justification::centredLeft, true);
+
+        auto body = r.reduced (1.0f, 2.0f).toNearestInt();
+        if (auto mc = dynamic_cast<te::MidiClip*> (clip.get()))
+            drawNotes (g, *mc, body, colour.brighter (0.6f));
+        else if (thumb != nullptr)
+            drawWave (g, body, colour.brighter (0.5f));
+
+        g.setColour (selected ? Colours::white : colour.withAlpha (0.9f));
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f, 1.0f), 4.0f, selected ? 2.0f : 1.0f);
+
+        if (isMouseOver() && ! isMouseButtonDown())
+        {
+            g.setColour (Colours::white.withAlpha (0.25f));
+            g.fillRect (0, 0, edgeSize / 2, getHeight());
+            g.fillRect (getWidth() - edgeSize / 2, 0, edgeSize / 2, getHeight());
+        }
+    }
+
+    void mouseMove (const MouseEvent& e) override
+    {
+        setMouseCursor (nearEdge (e.x) != 0 ? MouseCursor::LeftRightResizeCursor : MouseCursor::NormalCursor);
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            if (! vs.selection.isSelected (clip.get()))
+                vs.selection.selectOnly (clip.get());
+            showMenu();
+            return;
+        }
+
+        if (e.mods.isShiftDown() || e.mods.isCommandDown())
+            vs.selection.addToSelection (clip.get());
+        else if (! vs.selection.isSelected (clip.get()))
+            vs.selection.selectOnly (clip.get());
+
+        vs.edit.getUndoManager().beginNewTransaction();
+        dragMode = nearEdge (e.x);
+        startPos = clip->getPosition();
+        dragStarted = false;
+        lastOwner = nullptr;
+    }
+
+    void mouseDrag (const MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+            return;
+
+        if (! dragStarted && e.getDistanceFromDragStart() < 3)
+            return;
+        dragStarted = true;
+
+        auto delta = te::TimeDuration::fromSeconds (e.getDistanceFromDragStartX() / vs.pixelsPerSecond);
+
+        if (dragMode == 0)
+        {
+            // Alt-drag makes a copy, like most DAWs
+            if (e.mods.isAltDown() && ! copied)
+            {
+                copied = true;
+                if (auto c = te::duplicateClip (*clip))
+                    c->setPosition (startPos);
+            }
+
+            auto newStart = vs.snapTime (startPos.getStart() + delta);
+            clip->setStart (newStart, false, true);
+
+            // dragging up/down moves the clip to another track
+            if (auto lane = getParentComponent())
+                if (auto container = lane->getParentComponent())
+                {
+                    auto p = container->getLocalPoint (this, e.getPosition());
+                    for (auto* child : container->getChildren())
+                        if (child != lane && child->getBounds().contains (p) && child->getProperties()["lane"])
+                            if (auto t = dynamic_cast<te::ClipTrack*> (te::findTrackForID (vs.edit, te::EditItemID::fromVar (child->getProperties()["trackID"]))))
+                                if (dynamic_cast<te::MidiClip*> (clip.get()) == nullptr || isInstrument (*t))
+                                {
+                                    clip->moveTo (*t);
+                                    return;
+                                }
+                }
+        }
+        else if (dragMode > 0)
+        {
+            auto newEnd = vs.snapTime (startPos.getEnd() + delta);
+            if (newEnd > startPos.getStart() + 0.02s)
+            {
+                auto pos = startPos;
+                pos.time = pos.time.withEnd (newEnd);
+                clip->setPosition (pos);
+            }
+        }
+        else
+        {
+            auto newStart = vs.snapTime (startPos.getStart() + delta);
+            auto minStart = startPos.getStart() - startPos.offset;     // can't go before the audio begins
+            if (dynamic_cast<te::MidiClip*> (clip.get()) == nullptr)
+                newStart = jmax (newStart, minStart);
+            if (newStart < startPos.getEnd() - 0.02s)
+            {
+                auto pos = startPos;
+                pos.time = { newStart, startPos.getEnd() };
+                pos.offset = startPos.offset + (newStart - startPos.getStart());
+                if (pos.offset < 0s) pos.offset = 0s;
+                clip->setPosition (pos);
+            }
+        }
+    }
+
+    void mouseUp (const MouseEvent&) override { copied = false; }
+
+    void mouseDoubleClick (const MouseEvent&) override
+    {
+        if (auto mc = dynamic_cast<te::MidiClip*> (clip.get()))
+            if (vs.openEditor) vs.openEditor (*mc);
+    }
+
+private:
+    ViewState& vs;
+    te::Clip::Ptr clip;
+    std::unique_ptr<te::SmartThumbnail> thumb;
+    static constexpr int edgeSize = 8;
+    int dragMode = 0;
+    bool dragStarted = false, copied = false;
+    te::ClipPosition startPos;
+    void* lastOwner = nullptr;
+
+    int nearEdge (int x) const
+    {
+        if (getWidth() < edgeSize * 3) return 0;
+        if (x < edgeSize) return -1;
+        if (x > getWidth() - edgeSize) return 1;
+        return 0;
+    }
+
+    void drawNotes (Graphics& g, te::MidiClip& mc, Rectangle<int> area, Colour c)
+    {
+        auto& seq = mc.getSequence();
+        auto range = seq.getNoteNumberRange();
+        int lo = range.getStart() - 2, hi = range.getEnd() + 2;
+        if (hi - lo < 12) { auto mid = (lo + hi) / 2; lo = mid - 6; hi = mid + 6; }
+
+        const auto noteH = jmax (1.5f, (float) area.getHeight() / (float) (hi - lo));
+        g.setColour (c);
+
+        for (auto n : seq.getNotes())
+        {
+            auto s = mc.getTimeOfContentBeat (n->getStartBeat());
+            auto e = mc.getTimeOfContentBeat (n->getEndBeat());
+            if (e < mc.getPosition().getStart() || s > mc.getPosition().getEnd())
+                continue;
+
+            auto x1 = (float) (vs.timeToX (s) - getX());
+            auto x2 = (float) (vs.timeToX (jmin (e, mc.getPosition().getEnd())) - getX());
+            auto y = (float) area.getBottom() - (float) (n->getNoteNumber() - lo) * noteH;
+            g.fillRoundedRectangle (x1, y - noteH, jmax (2.0f, x2 - x1 - 1.0f), jmax (2.0f, noteH - 0.5f), 1.0f);
+        }
+    }
+
+    void drawWave (Graphics& g, Rectangle<int> area, Colour c)
+    {
+        auto* ac = dynamic_cast<te::AudioClipBase*> (clip.get());
+        if (ac == nullptr)
+            return;
+
+        if (thumb->isGeneratingProxy())
+        {
+            g.setColour (Theme::textDim);
+            g.drawText ("Loading...", area, Justification::centred);
+            return;
+        }
+
+        auto pos = ac->getPosition();
+        auto speed = ac->getSpeedRatio();
+        te::TimeRange src { te::TimePosition() + pos.offset * speed,
+                            te::TimePosition() + (pos.offset + pos.getLength()) * speed };
+        g.setColour (c);
+        thumb->drawChannels (g, area, src, jlimit (0.1f, 4.0f, ac->getGain()));
+    }
+
+    void showMenu()
+    {
+        PopupMenu m;
+        auto* mc = dynamic_cast<te::MidiClip*> (clip.get());
+        if (mc != nullptr)
+            m.addItem ("Open in Piano Roll", [this, mc] { if (vs.openEditor) vs.openEditor (*mc); });
+        m.addItem ("Rename...", [this]
+        {
+            auto* w = new AlertWindow ("Rename clip", {}, MessageBoxIconType::NoIcon);
+            w->addTextEditor ("name", clip->getName());
+            w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
+            w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
+            w->enterModalState (true, ModalCallbackFunction::create ([w, c = clip] (int r)
+            {
+                if (r == 1) c->setName (w->getTextEditorContents ("name"));
+            }), true);
+        });
+        m.addItem ("Split at Playhead", [this]
+        {
+            auto t = vs.edit.getTransport().getPosition();
+            if (clip->getPosition().time.contains (t))
+                if (auto ct = dynamic_cast<te::ClipTrack*> (clip->getTrack()))
+                    ct->splitClip (*clip, t);
+        });
+        m.addItem ("Duplicate", [this]
+        {
+            if (auto c = te::duplicateClip (*clip))
+                c->setStart (clip->getPosition().getEnd(), false, true);
+        });
+        m.addItem (clip->isMuted() ? "Unmute" : "Mute", [this] { clip->setMuted (! clip->isMuted()); repaint(); });
+        if (mc != nullptr)
+        {
+            PopupMenu q;
+            for (auto [name, beats] : { std::pair { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 } })
+                q.addItem (name, [mc, beats = beats]
+                {
+                    for (auto n : mc->getSequence().getNotes())
+                    {
+                        auto s = std::round (n->getStartBeat().inBeats() / beats) * beats;
+                        n->setStartAndLength (te::BeatPosition::fromBeats (s), n->getLengthBeats(), &mc->edit.getUndoManager());
+                    }
+                });
+            m.addSubMenu ("Quantize", q);
+        }
+        m.addSeparator();
+        m.addItem ("Delete", [c = clip] { c->removeFromParent(); });
+        m.showMenuAsync ({});
+    }
+};
+
+//==============================================================================
+// Red box that grows while recording.
+class RecordingClipComponent : public Component, private Timer
+{
+public:
+    RecordingClipComponent (te::Track::Ptr t, ViewState& v) : track (t), vs (v)
+    {
+        startTimerHz (15);
+        setInterceptsMouseClicks (false, false);
+    }
+
+    void paint (Graphics& g) override
+    {
+        g.setColour (Theme::record.withAlpha (0.3f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f, 1.0f), 4.0f);
+        g.setColour (Theme::record);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f, 1.0f), 4.0f, 1.5f);
+        g.setFont (FontOptions (11.0f, Font::bold));
+        g.drawText ("Recording", getLocalBounds().reduced (6, 2), Justification::topLeft);
+    }
+
+private:
+    te::Track::Ptr track;
+    ViewState& vs;
+
+    void timerCallback() override
+    {
+        auto& edit = track->edit;
+        if (auto epc = edit.getTransport().getCurrentPlaybackContext())
+        {
+            auto t1 = edit.getTransport().getTimeWhenStarted();
+            auto t2 = jmax (t1, epc->getUnloopedPosition());
+            if (epc->isLooping())
+            {
+                auto lt = epc->getLoopTimes();
+                if (t2 >= lt.getEnd()) { t1 = jmin (t1, lt.getStart()); t2 = lt.getEnd(); }
+            }
+            if (auto p = getParentComponent())
+            {
+                auto x1 = vs.timeToX (t1), x2 = vs.timeToX (t2);
+                setBounds (x1, 0, jmax (2, x2 - x1), p->getHeight());
+                return;
+            }
+        }
+        setBounds ({});
+    }
+};
+
+//==============================================================================
+// One horizontal lane holding a track's clips. Double-click on an instrument
+// track to make a new MIDI region; drop audio files to import them.
+class TrackLane : public Component,
+                  public FileDragAndDropTarget,
+                  private ValueTree::Listener,
+                  private ChangeListener,
+                  private FlaggedAsyncUpdater
+{
+public:
+    TrackLane (ViewState& v, te::AudioTrack::Ptr t) : vs (v), track (t)
+    {
+        getProperties().set ("lane", true);
+        getProperties().set ("trackID", track->itemID.toVar());
+        track->state.addListener (this);
+        vs.edit.getTransport().addChangeListener (this);
+        vs.selection.addChangeListener (this);
+        vs.addChangeListener (this);
+        markAndUpdate (updateClips);
+    }
+
+    ~TrackLane() override
+    {
+        track->state.removeListener (this);
+        vs.edit.getTransport().removeChangeListener (this);
+        vs.selection.removeChangeListener (this);
+        vs.removeChangeListener (this);
+    }
+
+    te::AudioTrack& getTrack() { return *track; }
+
+    void paint (Graphics& g) override
+    {
+        const bool sel = vs.selection.isSelected (track.get());
+        g.fillAll (sel ? Theme::laneAlt.brighter (0.04f) : Theme::lane);
+
+        auto& ts = vs.edit.tempoSequence;
+        const int beatsPerBar = jmax (1, ts.getTimeSig (0)->numerator.get());
+        const auto startBeat = jmax (0.0, std::floor (ts.toBeats (vs.viewStart).inBeats()));
+        const auto endBeat = ts.toBeats (vs.xToTime (getWidth())).inBeats() + 1;
+        const double pxPerBeat = vs.durationToPixels (ts.toTime (te::BeatPosition::fromBeats (1.0)) - ts.toTime (te::BeatPosition()));
+
+        for (double b = startBeat; b <= endBeat; b += 1.0)
+        {
+            const bool isBar = std::fmod (b, beatsPerBar) == 0.0;
+            if (! isBar && pxPerBeat < 12.0) continue;
+            g.setColour (isBar ? Theme::gridBar : Theme::grid);
+            g.drawVerticalLine (vs.timeToX (ts.toTime (te::BeatPosition::fromBeats (b))), 0, (float) getHeight());
+        }
+
+        if (dropHover)
+        {
+            g.setColour (Theme::accent.withAlpha (0.25f));
+            g.fillAll();
+        }
+
+        g.setColour (Colours::black.withAlpha (0.45f));
+        g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+
+        if (clips.isEmpty() && isInstrument (*track) && getWidth() > 300)
+        {
+            g.setColour (Theme::textFaint);
+            g.setFont (FontOptions (12.0f));
+            g.drawText ("Double-click to add a MIDI region", getLocalBounds().withLeft (vs.timeToX (0s) + 12),
+                        Justification::centredLeft);
+        }
+    }
+
+    void resized() override
+    {
+        for (auto* cc : clips)
+        {
+            auto pos = cc->getClip().getPosition();
+            auto x1 = vs.timeToX (pos.getStart()), x2 = vs.timeToX (pos.getEnd());
+            cc->setBounds (x1, 0, jmax (4, x2 - x1), getHeight() - 1);
+        }
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            PopupMenu m;
+            auto at = vs.snapTime (vs.xToTime (e.x));
+            if (isInstrument (*track))
+                m.addItem ("New MIDI Region", [this, at] { createMidiClip (at); });
+            m.addItem ("Import Audio File...", [this, at]
+            {
+                chooser = std::make_unique<FileChooser> ("Import audio", File::getSpecialLocation (File::userMusicDirectory),
+                                                         vs.edit.engine.getAudioFileFormatManager().readFormatManager.getWildcardForAllFormats());
+                chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                                      [this, at] (const FileChooser& fc) { if (fc.getResult().existsAsFile()) importFile (fc.getResult(), at); });
+            });
+            m.showMenuAsync ({});
+            return;
+        }
+
+        vs.selection.selectOnly (track.get());
+        vs.edit.getTransport().setPosition (vs.snapTime (vs.xToTime (e.x)));
+    }
+
+    void mouseDoubleClick (const MouseEvent& e) override
+    {
+        if (isInstrument (*track))
+            createMidiClip (vs.snapTime (vs.xToTime (e.x)) );
+    }
+
+    bool isInterestedInFileDrag (const StringArray& files) override
+    {
+        for (auto& f : files)
+            if (isAudio (File (f)) || File (f).hasFileExtension ("mid;midi"))
+                return true;
+        return false;
+    }
+
+    void fileDragEnter (const StringArray&, int, int) override { dropHover = true; repaint(); }
+    void fileDragExit (const StringArray&) override            { dropHover = false; repaint(); }
+
+    void filesDropped (const StringArray& files, int x, int) override
+    {
+        dropHover = false;
+        auto at = vs.snapTime (vs.xToTime (x));
+        for (auto& f : files)
+            at = importFile (File (f), at);
+        repaint();
+    }
+
+    te::TimePosition importFile (const File& f, te::TimePosition at)
+    {
+        vs.edit.getUndoManager().beginNewTransaction();
+
+        if (f.hasFileExtension ("mid;midi"))
+        {
+            juce::MidiFile mf;
+            FileInputStream in (f);
+            if (in.openedOk() && mf.readFrom (in))
+            {
+                mf.convertTimestampTicksToSeconds();
+                te::TimeDuration len;
+                juce::MidiMessageSequence all;
+                for (int i = 0; i < mf.getNumTracks(); ++i)
+                    all.addSequence (*mf.getTrack (i), 0.0);
+                all.updateMatchedPairs();
+                len = te::TimeDuration::fromSeconds (jmax (1.0, all.getEndTime()));
+
+                if (auto mc = track->insertMIDIClip (f.getFileNameWithoutExtension(), { at, at + len }, nullptr))
+                {
+                    mc->mergeInMidiSequence (all, te::MidiList::NoteAutomationType::none);
+                    return at + len;
+                }
+            }
+            return at;
+        }
+
+        te::AudioFile af (vs.edit.engine, f);
+        if (! af.isValid())
+            return at;
+
+        auto len = te::TimeDuration::fromSeconds (af.getLength());
+        if (auto c = track->insertWaveClip (f.getFileNameWithoutExtension(), f, { { at, at + len }, {} }, false))
+        {
+            vs.selection.selectOnly (c.get());
+            return at + len;
+        }
+        return at;
+    }
+
+private:
+    ViewState& vs;
+    te::AudioTrack::Ptr track;
+    OwnedArray<ClipComponent> clips;
+    std::unique_ptr<RecordingClipComponent> recordingClip;
+    std::unique_ptr<FileChooser> chooser;
+    bool updateClips = false, updatePositions = false, updateRecording = false, dropHover = false;
+
+    static bool isAudio (const File& f) { return f.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;m4a"); }
+
+    void createMidiClip (te::TimePosition at)
+    {
+        auto& ts = vs.edit.tempoSequence;
+        auto start = ts.toTime (te::BeatPosition::fromBeats (std::floor (ts.toBeats (at).inBeats() / 4.0) * 4.0));
+        auto end = ts.toTime (ts.toBeats (start) + te::BeatDuration::fromBeats (4.0 * ts.getTimeSig (0)->numerator.get() / 4.0 * 4.0));
+        vs.edit.getUndoManager().beginNewTransaction();
+        if (auto mc = track->insertMIDIClip (track->getName(), { start, end }, &vs.selection))
+            if (vs.openEditor) vs.openEditor (*mc);
+    }
+
+    void valueTreePropertyChanged (ValueTree& v, const Identifier& i) override
+    {
+        if (te::Clip::isClipState (v) && (i == te::IDs::start || i == te::IDs::length || i == te::IDs::offset))
+            markAndUpdate (updatePositions);
+        else if (te::Clip::isClipState (v) || v.hasType (te::IDs::NOTE))
+            repaintClips();
+    }
+    void valueTreeChildAdded (ValueTree&, ValueTree& c) override
+    {
+        if (te::Clip::isClipState (c)) markAndUpdate (updateClips);
+        else repaintClips();
+    }
+    void valueTreeChildRemoved (ValueTree&, ValueTree& c, int) override
+    {
+        if (te::Clip::isClipState (c)) markAndUpdate (updateClips);
+        else repaintClips();
+    }
+    void valueTreeChildOrderChanged (ValueTree&, int, int) override { markAndUpdate (updatePositions); }
+
+    void repaintClips() { for (auto c : clips) c->repaint(); }
+
+    void changeListenerCallback (ChangeBroadcaster* b) override
+    {
+        if (b == &vs.edit.getTransport()) markAndUpdate (updateRecording);
+        else if (b == &vs) { resized(); repaint(); }
+        else { repaint(); repaintClips(); }
+    }
+
+    void handleAsyncUpdate() override
+    {
+        if (compareAndReset (updateClips))
+        {
+            clips.clear();
+            for (auto c : track->getClips())
+                addAndMakeVisible (clips.add (new ClipComponent (vs, c)));
+            resized();
+            repaint();
+        }
+        if (compareAndReset (updatePositions))
+            resized();
+        if (compareAndReset (updateRecording))
+        {
+            bool needed = false;
+            if (vs.edit.getTransport().isRecording())
+                for (auto in : vs.edit.getAllInputDevices())
+                    if (in->isRecordingActive (track->itemID))
+                        needed = true;
+
+            if (needed && recordingClip == nullptr)
+                addAndMakeVisible (*(recordingClip = std::make_unique<RecordingClipComponent> (track, vs)));
+            else if (! needed)
+                recordingClip.reset();
+        }
+    }
+};
+
+//==============================================================================
+// Left side of each track: colour, name, mute/solo/record, volume.
+class TrackHeader : public Component,
+                    private ValueTree::Listener,
+                    private ChangeListener,
+                    private Timer
+{
+public:
+    TrackHeader (ViewState& v, Session& s, te::AudioTrack::Ptr t) : vs (v), session (s), track (t)
+    {
+        name.setText (track->getName(), dontSendNotification);
+        name.setFont (FontOptions (13.5f, Font::bold));
+        name.setEditable (false, true);
+        name.onTextChange = [this] { track->setName (name.getText()); };
+        name.setInterceptsMouseClicks (false, true);
+        addAndMakeVisible (name);
+
+        for (auto* b : { &mute, &solo, &arm, &inst })
+            addAndMakeVisible (b);
+        mute.setColour (TextButton::buttonOnColourId, Theme::mute);
+        solo.setColour (TextButton::buttonOnColourId, Theme::solo);
+        arm.setColour (TextButton::buttonOnColourId, Theme::record);
+        mute.setTooltip ("Mute");  solo.setTooltip ("Solo");  arm.setTooltip ("Record enable");
+
+        mute.onClick = [this] { track->setMute (! track->isMuted (false)); };
+        solo.onClick = [this] { track->setSolo (! track->isSolo (false)); };
+        arm.onClick  = [this] { session.setArmed (*track, ! Helpers::isTrackArmed (*track)); refresh(); };
+
+        const auto kind = getKind (*track);
+        inst.setButtonText (kind == TrackKind::drums ? "Drum Kit" : kind == TrackKind::synth ? "Synth" : "Audio In");
+        inst.onClick = [this] { if (vs.showInstrument) vs.showInstrument (*track); };
+
+        volume.setSliderStyle (Slider::LinearHorizontal);
+        volume.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
+        volume.setRange (-60.0, 6.0, 0.1);
+        volume.setSkewFactorFromMidPoint (-12.0);
+        volume.setDoubleClickReturnValue (true, 0.0);
+        volume.setColour (Slider::trackColourId, colourFor (*track).withAlpha (0.8f));
+        volume.onValueChange = [this]
+        {
+            if (auto vp = track->getVolumePlugin())
+                vp->setVolumeDb ((float) volume.getValue());
+        };
+        volume.setPopupDisplayEnabled (true, true, nullptr);
+        volume.textFromValueFunction = [] (double d) { return d <= -59.9 ? String ("-inf dB") : String (d, 1) + " dB"; };
+        addAndMakeVisible (volume);
+
+        track->state.addListener (this);
+        vs.selection.addChangeListener (this);
+        refresh();
+        startTimerHz (4);
+    }
+
+    ~TrackHeader() override
+    {
+        track->state.removeListener (this);
+        vs.selection.removeChangeListener (this);
+    }
+
+    void paint (Graphics& g) override
+    {
+        const bool sel = vs.selection.isSelected (track.get());
+        g.fillAll (sel ? Theme::panelHi : Theme::panel);
+        auto c = colourFor (*track);
+        g.setColour (c);
+        g.fillRect (0, 0, 5, getHeight());
+
+        // little icon for the kind of track
+        auto icon = Rectangle<float> (14, 10, 22, 22);
+        g.setColour (c.withAlpha (0.2f));
+        g.fillRoundedRectangle (icon, 5);
+        g.setColour (c);
+        g.setFont (FontOptions (13.0f, Font::bold));
+        auto kind = getKind (*track);
+        g.drawText (kind == TrackKind::drums ? "D" : kind == TrackKind::synth ? "S" : "A", icon, Justification::centred);
+
+        g.setColour (Colours::black.withAlpha (0.5f));
+        g.drawHorizontalLine (getHeight() - 1, 0, (float) getWidth());
+        g.drawVerticalLine (getWidth() - 1, 0, (float) getHeight());
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8, 7).withTrimmedLeft (34);
+        name.setBounds (r.removeFromTop (22));
+        r.removeFromTop (4);
+        auto row = r.removeFromTop (20);
+        for (auto* b : { &mute, &solo, &arm })
+        {
+            b->setBounds (row.removeFromLeft (24));
+            row.removeFromLeft (4);
+        }
+        inst.setBounds (row.removeFromLeft (jmin (90, row.getWidth())));
+        r.removeFromTop (3);
+        if (r.getHeight() >= 12)
+            volume.setBounds (r.removeFromTop (16).withTrimmedRight (4));
+    }
+
+    void mouseDown (const MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            PopupMenu m;
+            m.addItem ("Rename", [this] { name.showEditor(); });
+            PopupMenu colours;
+            for (int i = 0; i < 8; ++i)
+                colours.addColouredItem (100 + i, "Colour " + String (i + 1), Theme::trackColour (i), true, false,
+                                         nullptr);
+            m.addSubMenu ("Colour", colours);
+            m.addItem ("Delete Track", [this, t = track] { vs.selection.deselectAll(); t->edit.deleteTrack (t.get()); });
+            m.showMenuAsync ({}, [this] (int r)
+            {
+                if (r >= 100)
+                {
+                    track->state.setProperty (colourIndexID, r - 100, nullptr);
+                    track->setColour (Theme::trackColour (r - 100));
+                    if (auto p = getParentComponent()) p->repaint();
+                }
+            });
+            return;
+        }
+        vs.selection.selectOnly (track.get());
+    }
+
+    void mouseDoubleClick (const MouseEvent&) override { name.showEditor(); }
+
+private:
+    ViewState& vs;
+    Session& session;
+    te::AudioTrack::Ptr track;
+    Label name;
+    TextButton mute { "M" }, solo { "S" }, arm { "R" }, inst;
+    Slider volume;
+
+    void refresh()
+    {
+        mute.setToggleState (track->isMuted (false), dontSendNotification);
+        solo.setToggleState (track->isSolo (false), dontSendNotification);
+        arm.setToggleState (Helpers::isTrackArmed (*track), dontSendNotification);
+        if (auto vp = track->getVolumePlugin())
+            if (! volume.isMouseButtonDown())
+                volume.setValue (vp->getVolumeDb(), dontSendNotification);
+        if (! name.isBeingEdited())
+            name.setText (track->getName(), dontSendNotification);
+        repaint();
+    }
+
+    void timerCallback() override { refresh(); }
+    void valueTreePropertyChanged (ValueTree&, const Identifier&) override { refresh(); }
+    void changeListenerCallback (ChangeBroadcaster*) override { repaint(); }
+};
+
+//==============================================================================
+class Playhead : public Component, private Timer
+{
+public:
+    explicit Playhead (ViewState& v) : vs (v)
+    {
+        setInterceptsMouseClicks (false, false);
+        startTimerHz (30);
+    }
+
+    void paint (Graphics& g) override
+    {
+        auto loop = vs.edit.getTransport().getLoopRange();
+        if (vs.edit.getTransport().looping && loop.getLength() > 0s)
+        {
+            auto x1 = vs.timeToX (loop.getStart()), x2 = vs.timeToX (loop.getEnd());
+            g.setColour (Theme::loop.withAlpha (0.06f));
+            g.fillRect (x1, 0, x2 - x1, getHeight());
+        }
+        g.setColour (vs.edit.getTransport().isRecording() ? Theme::record : Theme::playhead);
+        g.fillRect (x - 1, 0, 2, getHeight());
+    }
+
+    std::function<void (te::TimePosition)> onPlayingPosition;
+
+private:
+    ViewState& vs;
+    int x = 0;
+
+    void timerCallback() override
+    {
+        auto& tr = vs.edit.getTransport();
+        if (tr.isPlaying() && onPlayingPosition)
+            onPlayingPosition (tr.getPosition());
+
+        auto nx = vs.timeToX (tr.getPosition());
+        if (nx != x) { x = nx; repaint(); }
+        else if (tr.looping) repaint();
+    }
+};
+
+//==============================================================================
+// The whole arrange area: ruler, track headers + lanes (scroll vertically),
+// horizontal scroll bar, zoom with Ctrl/Cmd + mouse wheel.
+class ArrangeView : public Component,
+                    private ValueTree::Listener,
+                    private FlaggedAsyncUpdater,
+                    private ChangeListener,
+                    private ScrollBar::Listener
+{
+public:
+    ArrangeView (Session& s, ViewState& v) : session (s), vs (v), ruler (v), playhead (v)
+    {
+        addAndMakeVisible (ruler);
+        addAndMakeVisible (viewport);
+        viewport.setViewedComponent (&content, false);
+        viewport.setScrollBarsShown (true, false);
+        viewport.setScrollBarThickness (10);
+        addAndMakeVisible (playhead);
+        addAndMakeVisible (hScroll);
+        hScroll.setAutoHide (false);
+        hScroll.addListener (this);
+
+        addAndMakeVisible (addTrackButton);
+        addTrackButton.setTooltip ("Add a track");
+        addTrackButton.onClick = [this]
+        {
+            PopupMenu m;
+            m.addItem ("Software Instrument (Synth)", [this] { session.addTrack (TrackKind::synth); });
+            m.addItem ("Drum Machine", [this] { session.addTrack (TrackKind::drums); });
+            m.addItem ("Audio (Microphone / Guitar)", [this] { session.addTrack (TrackKind::audio); });
+            m.showMenuAsync (PopupMenu::Options().withTargetComponent (addTrackButton));
+        };
+
+        playhead.onPlayingPosition = [this] (te::TimePosition t)
+        {
+            if (followPlayhead)
+                vs.ensureVisible (t, playhead.getWidth());
+        };
+
+        vs.edit.state.addListener (this);
+        vs.addChangeListener (this);
+        markAndUpdate (updateTracks);
+    }
+
+    ~ArrangeView() override
+    {
+        vs.edit.state.removeListener (this);
+        vs.removeChangeListener (this);
+    }
+
+    bool followPlayhead = true;
+
+    void paint (Graphics& g) override
+    {
+        g.fillAll (Theme::bg);
+        g.setColour (Theme::panel);
+        g.fillRect (0, 0, Theme::headerWidth, Theme::rulerHeight);
+        g.setColour (Theme::textDim);
+        g.setFont (FontOptions (11.0f, Font::bold));
+        g.drawText ("TRACKS", 12, 0, 100, Theme::rulerHeight, Justification::centredLeft);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto top = r.removeFromTop (Theme::rulerHeight);
+        addTrackButton.setBounds (top.removeFromLeft (Theme::headerWidth).removeFromRight (34).reduced (4));
+        ruler.setBounds (top);
+        hScroll.setBounds (r.removeFromBottom (12).withTrimmedLeft (Theme::headerWidth));
+        viewport.setBounds (r);
+        layoutContent();
+        playhead.setBounds (r.withTrimmedLeft (Theme::headerWidth).withTrimmedRight (viewport.getScrollBarThickness()));
+        updateScrollBar();
+    }
+
+    void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
+    {
+        auto x = getLocalPoint (e.eventComponent, e.position).x - (float) Theme::headerWidth;
+
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+            vs.setZoom (vs.pixelsPerSecond * (w.deltaY > 0 ? 1.15 : 1.0 / 1.15), x);
+        else if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
+            vs.scrollBy (-(w.deltaX != 0 ? w.deltaX : w.deltaY) * 400.0);
+        else
+            viewport.mouseWheelMove (e.getEventRelativeTo (&viewport), w);
+    }
+
+    void zoomToFit()
+    {
+        auto len = vs.edit.getLength();
+        if (len < 8s) len = 30s;
+        vs.viewStart = 0s;
+        vs.pixelsPerSecond = jmax (4.0, (double) (playhead.getWidth() - 40) / (len.inSeconds() + 2.0));
+        vs.sendChangeMessage();
+    }
+
+private:
+    Session& session;
+    ViewState& vs;
+    Ruler ruler;
+    Viewport viewport;
+    Component content;
+    Playhead playhead;
+    ScrollBar hScroll { false };
+    TextButton addTrackButton { "+" };
+    OwnedArray<TrackHeader> headers;
+    OwnedArray<TrackLane> lanes;
+    bool updateTracks = false;
+
+    void layoutContent()
+    {
+        const int w = viewport.getMaximumVisibleWidth();
+        const int h = vs.trackHeight;
+        content.setSize (w, jmax (viewport.getHeight(), headers.size() * h + 60));
+        for (int i = 0; i < headers.size(); ++i)
+        {
+            headers[i]->setBounds (0, i * h, Theme::headerWidth, h);
+            lanes[i]->setBounds (Theme::headerWidth, i * h, w - Theme::headerWidth, h);
+        }
+    }
+
+    void updateScrollBar()
+    {
+        auto len = jmax (vs.edit.getLength().inSeconds() + 30.0, vs.xToTime (playhead.getWidth()).inSeconds() + 1.0);
+        hScroll.setRangeLimits (0.0, len, dontSendNotification);
+        hScroll.setCurrentRange (vs.viewStart.inSeconds(), playhead.getWidth() / vs.pixelsPerSecond, dontSendNotification);
+    }
+
+    void scrollBarMoved (ScrollBar*, double start) override
+    {
+        vs.viewStart = te::TimePosition::fromSeconds (start);
+        vs.sendChangeMessage();
+    }
+
+    void changeListenerCallback (ChangeBroadcaster*) override
+    {
+        updateScrollBar();
+        ruler.repaint();
+        playhead.repaint();
+    }
+
+    void valueTreeChildAdded (ValueTree&, ValueTree& c) override       { if (te::TrackList::isTrack (c)) markAndUpdate (updateTracks); }
+    void valueTreeChildRemoved (ValueTree&, ValueTree& c, int) override { if (te::TrackList::isTrack (c)) markAndUpdate (updateTracks); }
+    void valueTreeChildOrderChanged (ValueTree&, int, int) override     { markAndUpdate (updateTracks); }
+
+    void handleAsyncUpdate() override
+    {
+        if (! compareAndReset (updateTracks))
+            return;
+
+        headers.clear();
+        lanes.clear();
+        for (auto t : te::getAudioTracks (vs.edit))
+        {
+            content.addAndMakeVisible (headers.add (new TrackHeader (vs, session, t)));
+            content.addAndMakeVisible (lanes.add (new TrackLane (vs, t)));
+        }
+        layoutContent();
+        updateScrollBar();
+    }
+};
+} // namespace cadenza

@@ -1,0 +1,122 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Release tag to publish (for example v1.0.0). Leave empty to only build.'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Installer and portable zip
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(Cadenza VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          $env:CADENZA_VERSION = $v
+          New-Item -ItemType Directory -Force dist | Out-Null
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\installer.iss
+          Compress-Archive -Path build\Cadenza_artefacts\Release\Cadenza.exe, LICENSE -DestinationPath "dist\Cadenza-$v-Windows-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build
+        run: cmake --build build --config Release --parallel -- -quiet
+      - name: Make the .dmg
+        run: |
+          v=$(sed -n 's/^project(Cadenza VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          app=build/Cadenza_artefacts/Release/Cadenza.app
+          codesign --force --deep --sign - "$app"
+          mkdir -p dmg dist
+          cp -R "$app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Cadenza" -srcfolder dmg -ov -format UDZO "dist/Cadenza-$v-macOS.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+            libxi-dev libgl1-mesa-dev libgtk-3-dev libcurl4-openssl-dev libfuse2 file
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: AppImage
+        run: |
+          v=$(sed -n 's/^project(Cadenza VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps dist
+          cp build/Cadenza_artefacts/Release/Cadenza AppDir/usr/bin/
+          convert Resources/icon.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/cadenza.png || cp Resources/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/cadenza.png
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir -d packaging/cadenza.desktop \
+            -i AppDir/usr/share/icons/hicolor/256x256/apps/cadenza.png --output appimage
+          mv Cadenza*.AppImage "dist/Cadenza-$v-Linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  release:
+    needs: [windows, macos, linux]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release || github.ref_name }}
+          name: Cadenza ${{ github.event.inputs.release || github.ref_name }}
+          make_latest: true
+          files: dist/*
+          body: |
+            **Cadenza** - a free, open-source music studio for Windows, macOS and Linux.
+
+            | System | Download |
+            |---|---|
+            | Windows 10/11 (64-bit) | `Cadenza-Setup-...-Windows.exe` (installer) or the portable `.zip` |
+            | macOS 12+ (Apple Silicon and Intel) | `Cadenza-...-macOS.dmg` |
+            | Linux (x86_64) | `Cadenza-...-Linux-x86_64.AppImage` |
+
+            The app is not signed yet: on Windows click **More info > Run anyway**; on macOS right-click the app and choose **Open** the first time.

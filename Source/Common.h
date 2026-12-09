@@ -1,0 +1,136 @@
+/*  Cadenza — a free, open-source music studio.
+    Copyright (C) 2026 SantaNarko. Licensed under the GNU AGPL v3 (see LICENSE).
+
+    Built on Tracktion Engine and JUCE. Parts of the arrange view are adapted
+    from the Tracktion Engine examples (GPLv3).
+*/
+#pragma once
+
+#include <JuceHeader.h>
+
+namespace te = tracktion;
+using namespace std::literals;
+using namespace juce;
+
+namespace cadenza
+{
+//==============================================================================
+// Colours and sizes used everywhere
+namespace Theme
+{
+    const Colour bg        { 0xff161618 };   // window background
+    const Colour panel     { 0xff202023 };   // toolbars, headers
+    const Colour panelHi   { 0xff2a2a2e };
+    const Colour lane      { 0xff1b1b1e };   // arrange lanes
+    const Colour laneAlt   { 0xff1e1e21 };
+    const Colour grid      { 0xff2c2c31 };
+    const Colour gridBar   { 0xff3a3a40 };
+    const Colour text      { 0xffececf0 };
+    const Colour textDim   { 0xff9a9aa3 };
+    const Colour textFaint { 0xff5e5e66 };
+    const Colour accent    { 0xff8b6cff };   // Cadenza violet
+    const Colour accent2   { 0xff2ee6c5 };   // teal
+    const Colour record    { 0xffff453a };
+    const Colour mute      { 0xffffb020 };
+    const Colour solo      { 0xff2ec7ff };
+    const Colour playhead  { 0xffffffff };
+    const Colour loop      { 0xff3d8bff };
+
+    inline Colour trackColour (int index)
+    {
+        static const Colour palette[] = {
+            Colour (0xff8b6cff), Colour (0xff2ee6c5), Colour (0xffff7a59), Colour (0xff4da3ff),
+            Colour (0xffffc542), Colour (0xffff5c9a), Colour (0xff7bd389), Colour (0xffb78cff)
+        };
+        return palette[(size_t) (index % (int) std::size (palette))];
+    }
+
+    constexpr int headerWidth   = 230;
+    constexpr int rulerHeight   = 30;
+    constexpr int transportH    = 58;
+    constexpr int defaultTrackH = 78;
+}
+
+//==============================================================================
+// What a track is used for. Stored on the track's state so it survives saving.
+enum class TrackKind { audio, synth, drums };
+
+inline const Identifier kindID ("cadenzaKind");
+inline const Identifier colourIndexID ("cadenzaColour");
+
+inline TrackKind getKind (te::Track& t)
+{
+    auto s = t.state.getProperty (kindID).toString();
+    if (s == "synth") return TrackKind::synth;
+    if (s == "drums") return TrackKind::drums;
+    return TrackKind::audio;
+}
+
+inline bool isInstrument (te::Track& t)   { return getKind (t) != TrackKind::audio; }
+
+inline Colour colourFor (te::Track& t)
+{
+    return Theme::trackColour ((int) t.state.getProperty (colourIndexID, 0));
+}
+
+//==============================================================================
+class FlaggedAsyncUpdater : public AsyncUpdater
+{
+public:
+    void markAndUpdate (bool& flag)     { flag = true; triggerAsyncUpdate(); }
+
+    bool compareAndReset (bool& flag) noexcept
+    {
+        if (! flag)
+            return false;
+
+        flag = false;
+        return true;
+    }
+};
+
+//==============================================================================
+namespace Helpers
+{
+    inline te::AudioTrack* trackFor (te::Clip& c)   { return dynamic_cast<te::AudioTrack*> (c.getTrack()); }
+
+    inline bool isTrackArmed (te::AudioTrack& t)
+    {
+        for (auto in : t.edit.getAllInputDevices())
+            if (te::isOnTargetTrack (*in, t, 0))
+                return in->isRecordingEnabled (t.itemID);
+        return false;
+    }
+
+    inline void armTrack (te::AudioTrack& t, bool arm)
+    {
+        for (auto in : t.edit.getAllInputDevices())
+            if (te::isOnTargetTrack (*in, t, 0))
+                in->setRecordingEnabled (t.itemID, arm);
+    }
+
+    inline bool trackHasInput (te::AudioTrack& t)
+    {
+        for (auto in : t.edit.getAllInputDevices())
+            if (te::isOnTargetTrack (*in, t, 0))
+                return true;
+        return false;
+    }
+
+    inline String formatBarsBeats (te::Edit& edit, te::TimePosition t)
+    {
+        auto bb = edit.tempoSequence.toBarsAndBeats (t);
+        auto beat = bb.beats.inBeats();
+        return String (bb.bars + 1) + "." + String ((int) beat + 1) + "."
+                 + String ((int) (std::fmod (beat, 1.0) * 4.0) + 1);
+    }
+
+    inline String formatTime (te::TimePosition t)
+    {
+        auto ms = roundToInt (t.inSeconds() * 1000.0);
+        return String::formatted ("%02d:%02d.%03d", ms / 60000, (ms / 1000) % 60, ms % 1000);
+    }
+
+    inline float gainToSlider (float db)   { return db <= -60.0f ? 0.0f : std::pow ((db + 60.0f) / 66.0f, 2.0f); }
+}
+} // namespace cadenza
