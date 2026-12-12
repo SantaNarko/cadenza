@@ -6,6 +6,7 @@
 #include "ViewState.h"
 #include "Session.h"
 #include "Loops.h"
+#include "ClipTools.h"
 
 namespace cadenza
 {
@@ -68,6 +69,24 @@ public:
             }
         }
 
+        // song markers (Intro, Verse, Chorus...)
+        markerHits.clear();
+        g.setFont (FontOptions (10.5f, Font::bold));
+        for (auto* mk : tools::markers (vs.edit))
+        {
+            const int x = vs.timeToX (mk->getPosition().getStart());
+            const int w = jmax (30, (int) (mk->getName().length() * 6.6f) + 14);
+            Rectangle<int> tag (x, 12, w, 13);
+            if (tag.getRight() < 0 || tag.getX() > getWidth()) continue;
+            auto c = tools::markerColour (mk->getName());
+            g.setColour (c.withAlpha (0.9f));
+            g.fillRoundedRectangle (tag.toFloat(), 3.0f);
+            g.fillRect (x, 12, 2, getHeight() - 12);
+            g.setColour (Colours::black.withAlpha (0.85f));
+            g.drawText (mk->getName(), tag.reduced (5, 0), Justification::centredLeft, true);
+            markerHits.push_back ({ tag, mk });
+        }
+
         // playhead marker
         auto px = (float) vs.timeToX (transport.getPosition());
         Path tri;
@@ -82,6 +101,19 @@ public:
     void mouseDown (const MouseEvent& e) override
     {
         auto& transport = vs.edit.getTransport();
+        if (e.mods.isPopupMenu())
+        {
+            showMarkerMenu (e);
+            return;
+        }
+        for (auto& [r, mk] : markerHits)
+            if (r.contains (e.getPosition()))
+            {
+                if (e.getNumberOfClicks() > 1) { renameMarker (mk); return; }
+                transport.setPosition (mk->getPosition().getStart());
+                repaint();
+                return;
+            }
         if (e.y <= 11)
         {
             draggingLoop = true;
@@ -129,6 +161,58 @@ private:
     ViewState& vs;
     bool draggingLoop = false;
     te::TimePosition loopAnchor;
+    std::vector<std::pair<Rectangle<int>, te::Clip*>> markerHits;
+
+    void showMarkerMenu (const MouseEvent& e)
+    {
+        te::Clip* hit = nullptr;
+        for (auto& [r, mk] : markerHits)
+            if (r.contains (e.getPosition())) hit = mk;
+        PopupMenu m;
+        if (hit != nullptr)
+        {
+            m.addItem (TRANS ("Rename Marker..."), [this, hit] { renameMarker (hit); });
+            m.addItem (TRANS ("Delete Marker"), [this, hit] { vs.edit.getUndoManager().beginNewTransaction(); hit->removeFromParent(); repaint(); });
+        }
+        else
+        {
+            const auto at = vs.snapTime (vs.xToTime (e.x), true);
+            PopupMenu add;
+            for (auto* name : { "Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Drop", "Outro" })
+                add.addItem (TRANS (name), [this, at, n = String (name)] { vs.edit.getUndoManager().beginNewTransaction(); tools::addMarker (vs.edit, TRANS (n), at); repaint(); });
+            add.addSeparator();
+            add.addItem (TRANS ("Other..."), [this, at]
+            {
+                auto* w = new AlertWindow (TRANS ("New marker"), {}, MessageBoxIconType::NoIcon);
+                w->addTextEditor ("name", TRANS ("Section"));
+                w->addButton (TRANS ("OK"), 1, KeyPress (KeyPress::returnKey));
+                w->addButton (TRANS ("Cancel"), 0, KeyPress (KeyPress::escapeKey));
+                w->enterModalState (true, ModalCallbackFunction::create ([this, w, at] (int r)
+                {
+                    if (r == 1 && w->getTextEditorContents ("name").isNotEmpty())
+                    {
+                        vs.edit.getUndoManager().beginNewTransaction();
+                        tools::addMarker (vs.edit, w->getTextEditorContents ("name"), at);
+                        repaint();
+                    }
+                }), true);
+            });
+            m.addSubMenu (TRANS ("Add Marker Here"), add);
+        }
+        m.showMenuAsync ({});
+    }
+
+    void renameMarker (te::Clip* mk)
+    {
+        auto* w = new AlertWindow (TRANS ("Rename marker"), {}, MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", mk->getName());
+        w->addButton (TRANS ("OK"), 1, KeyPress (KeyPress::returnKey));
+        w->addButton (TRANS ("Cancel"), 0, KeyPress (KeyPress::escapeKey));
+        w->enterModalState (true, ModalCallbackFunction::create ([this, w, c = te::Clip::Ptr (mk)] (int r)
+        {
+            if (r == 1) { c->setName (w->getTextEditorContents ("name")); repaint(); }
+        }), true);
+    }
 
     void changeListenerCallback (ChangeBroadcaster*) override { repaint(); }
     void timerCallback() override { repaint(); }
@@ -174,6 +258,36 @@ public:
             drawNotes (g, *mc, body, colour.brighter (0.6f));
         else if (thumb != nullptr)
             drawWave (g, body, colour.brighter (0.5f));
+
+        if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
+        {
+            const float w = (float) getWidth(), h = (float) getHeight();
+            const auto len = clip->getPosition().getLength().inSeconds();
+            auto fade = [&] (double secs, bool atStart)
+            {
+                if (secs <= 0.0 || len <= 0.0) return;
+                const float fw = (float) jmin (1.0, secs / len) * w;
+                Path p;
+                if (atStart) { p.startNewSubPath (0, 16); p.lineTo (fw, 16); p.lineTo (0, h); }
+                else         { p.startNewSubPath (w, 16); p.lineTo (w - fw, 16); p.lineTo (w, h); }
+                p.closeSubPath();
+                g.setColour (Colours::black.withAlpha (0.35f));
+                g.fillPath (p);
+                g.setColour (Colours::white.withAlpha (0.7f));
+                g.drawLine (atStart ? 0.0f : w, h, atStart ? fw : w - fw, 16.0f, 1.2f);
+            };
+            fade (ac->getFadeIn().inSeconds(), true);
+            fade (ac->getFadeOut().inSeconds(), false);
+            String tags;
+            if (ac->getIsReversed()) tags << TRANS ("reversed") << "  ";
+            if (std::abs (ac->getGainDB()) > 0.01f) tags << (ac->getGainDB() > 0 ? "+" : "") << String (ac->getGainDB(), 0) << " dB";
+            if (tags.isNotEmpty())
+            {
+                g.setColour (Colours::black.withAlpha (0.75f));
+                g.setFont (FontOptions (10.0f, Font::bold));
+                g.drawText (tags.trim(), getLocalBounds().removeFromTop (15).reduced (5, 0), Justification::centredRight, true);
+            }
+        }
 
         g.setColour (selected ? Colours::white : colour.withAlpha (0.9f));
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f, 1.0f), 4.0f, selected ? 2.0f : 1.0f);
@@ -380,8 +494,37 @@ private:
                 c->setStart (clip->getPosition().getEnd(), false, true);
         });
         m.addItem (clip->isMuted() ? TRANS ("Unmute") : TRANS ("Mute"), [this] { clip->setMuted (! clip->isMuted()); repaint(); });
+        if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
+        {
+            auto& um = vs.edit.getUndoManager();
+            const double lenSecs = clip->getPosition().getLength().inSeconds();
+            PopupMenu fin, fout, gain;
+            for (double secs : { 0.0, 0.05, 0.25, 0.5, 1.0, 2.0, 4.0 })
+            {
+                if (secs > lenSecs) break;
+                const auto label = secs == 0.0 ? TRANS ("Off") : String (secs) + " s";
+                fin.addItem (label, true, std::abs (ac->getFadeIn().inSeconds() - secs) < 1e-3,
+                             [this, ac, secs, &um] { um.beginNewTransaction(); ac->setFadeIn (te::TimeDuration::fromSeconds (secs)); repaint(); });
+                fout.addItem (label, true, std::abs (ac->getFadeOut().inSeconds() - secs) < 1e-3,
+                              [this, ac, secs, &um] { um.beginNewTransaction(); ac->setFadeOut (te::TimeDuration::fromSeconds (secs)); repaint(); });
+            }
+            for (float db : { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -12.0f })
+                gain.addItem ((db > 0 ? "+" : "") + String (db, 0) + " dB", true, std::abs (ac->getGainDB() - db) < 0.01f,
+                              [this, ac, db, &um] { um.beginNewTransaction(); ac->setGainDB (db); repaint(); });
+            m.addSeparator();
+            m.addSubMenu (TRANS ("Fade In"), fin);
+            m.addSubMenu (TRANS ("Fade Out"), fout);
+            m.addSubMenu (TRANS ("Gain"), gain);
+            m.addItem (TRANS ("Reverse"), true, ac->getIsReversed(), [this, ac, &um] { um.beginNewTransaction(); ac->setIsReversed (! ac->getIsReversed()); repaint(); });
+        }
         if (mc != nullptr)
         {
+            auto& um = vs.edit.getUndoManager();
+            PopupMenu tr;
+            for (auto [label, semis] : { std::pair { "+12 (octave up)", 12 }, { "+1", 1 }, { "-1", -1 }, { "-12 (octave down)", -12 } })
+                tr.addItem (TRANS (label), [this, mc, semis = semis, &um] { um.beginNewTransaction(); tools::transpose (*mc, semis); repaint(); });
+            m.addSubMenu (TRANS ("Transpose"), tr);
+            m.addItem (TRANS ("Humanize"), [this, mc, &um] { um.beginNewTransaction(); tools::humanize (*mc); repaint(); });
             PopupMenu q;
             for (auto [name, beats] : { std::pair { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/16", 0.25 } })
                 q.addItem (name, [mc, beats = beats]

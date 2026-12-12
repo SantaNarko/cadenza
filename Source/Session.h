@@ -210,6 +210,41 @@ public:
         return te::Renderer::renderToFile (TRANS ("Exporting"), p).existsAsFile();
     }
 
+    // Renders every track that has regions to its own WAV file, for mixing in another program.
+    int exportStems (const File& folder)
+    {
+        if (edit == nullptr) return 0;
+        edit->getTransport().stop (false, true);
+        folder.createDirectory();
+        auto all = te::getAllTracks (*edit);
+        int done = 0, n = 0;
+        for (int i = 0; i < all.size(); ++i)
+        {
+            auto* at = dynamic_cast<te::AudioTrack*> (all[i]);
+            if (at == nullptr || at->getClips().isEmpty() || at->isMuted (false)) continue;
+            juce::BigInteger bits;
+            bits.setBit (i);
+            te::Renderer::Parameters p (*edit);
+            p.destFile = folder.getChildFile (String (++n).paddedLeft ('0', 2) + " " + File::createLegalFileName (at->getName()) + ".wav");
+            p.destFile.deleteFile();
+            p.time = { 0s, edit->getLength() };
+            p.tracksToDo = bits;
+            p.usePlugins = true;
+            p.useMasterPlugins = false;
+            p.sampleRateForAudio = 44100.0;
+            p.bitDepth = 24;
+            p.shouldNormalise = false;
+            p.realTimeRender = false;
+            p.canRenderInMono = false;
+            p.ditheringEnabled = true;
+            p.endAllowance = 2s;
+            p.audioFormat = engine.getAudioFileFormatManager().getWavFormat();
+            if (te::Renderer::renderToFile (TRANS ("Exporting"), p).existsAsFile())
+                ++done;
+        }
+        return done;
+    }
+
     //==============================================================================
     te::AudioTrack* addTrack (TrackKind kind, String name = {}, String instrument = {})
     {

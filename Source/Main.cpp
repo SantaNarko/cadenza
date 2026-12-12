@@ -11,6 +11,7 @@
 #include "Session.h"
 #include "ViewState.h"
 #include "Arrange.h"
+#include "ClipTools.h"
 #include "PianoRoll.h"
 #include "Plugins.h"
 #include "Mixer.h"
@@ -157,6 +158,7 @@ public:
             item (TRANS ("Import Audio or MIDI File..."), {}, [this] { importFile(); });
             item (TRANS ("Export Song (MP3 / WAV / FLAC / OGG)..."), c + "B", [this] { exportSong(); });
             item (TRANS ("Export Cycle Range..."), {}, [this] { exportSong (true); });
+            item (TRANS ("Export Stems (every track as WAV)..."), {}, [this] { exportStems(); });
             m.addSeparator();
             item (TRANS ("Quit"), c + "Q", [] { JUCEApplication::getInstance()->systemRequestedQuit(); });
         }
@@ -309,6 +311,23 @@ public:
                                   else
                                       AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, TRANS ("Export"),
                                                                         TRANS ("Nothing was exported - is the song empty?"));
+                              });
+    }
+
+    void exportStems()
+    {
+        auto def = File::getSpecialLocation (File::userMusicDirectory).getChildFile (session.getTitle() + " stems");
+        chooser = std::make_unique<FileChooser> (TRANS ("Choose a folder for the stems"), def.getParentDirectory());
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
+                              [this] (const FileChooser& fc)
+                              {
+                                  auto dir = fc.getResult();
+                                  if (dir == File()) return;
+                                  auto folder = dir.getChildFile (File::createLegalFileName (session.getTitle() + " stems"));
+                                  const int n = session.exportStems (folder);
+                                  if (n > 0) folder.revealToUser();
+                                  else AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, TRANS ("Export"),
+                                                                         TRANS ("Nothing was exported - is the song empty?"));
                               });
     }
 
@@ -812,14 +831,62 @@ private:
         const bool mp3ok = session->exportTo (mp3, false) && mp3.getSize() > 20000;
         std::cout << "SELFTEST mp3=" << (mp3ok ? "ok" : "FAILED") << " size=" << mp3.getSize() << std::endl;
 
+        // 1.2: stems, clip tools and markers
+        auto stemDir = File::getSpecialLocation (File::tempDirectory).getChildFile ("cadenza-selftest-stems");
+        stemDir.deleteRecursively();
+        const int stems = session->exportStems (stemDir);
+        float stemPeak = 0.0f;
+        if (auto first = stemDir.findChildFiles (File::findFiles, false, "01 *.wav"); ! first.isEmpty())
+            if (auto r = std::unique_ptr<AudioFormatReader> (fm.createReaderFor (first[0])))
+            {
+                Range<float> lr[2];
+                r->readMaxLevels (0, r->lengthInSamples, lr, 2);
+                stemPeak = jmax (std::abs (lr[0].getStart()), lr[0].getEnd());
+            }
+        const bool stemsOk = stems >= 4 && stemPeak > 0.05f;
+        std::cout << "SELFTEST stems=" << stems << " firstPeak=" << stemPeak << (stemsOk ? " ok" : " FAILED") << std::endl;
+
+        bool toolsOk = false;
+        if (auto keys = tracks[1])
+            for (auto c : keys->getClips())
+                if (auto mc = dynamic_cast<te::MidiClip*> (c))
+                {
+                    const int before = mc->getSequence().getNotes().getFirst()->getNoteNumber();
+                    tools::transpose (*mc, 12);
+                    const int after = mc->getSequence().getNotes().getFirst()->getNoteNumber();
+                    const int count = mc->getSequence().getNumNotes();
+                    tools::humanize (*mc, 0.02, 10, 42);
+                    toolsOk = after == before + 12 && mc->getSequence().getNumNotes() == count;
+                    tools::transpose (*mc, -12);
+                }
+        bool fadeOk = false;
+        if (auto t = tracks[2])
+            for (auto c : t->getClips())
+                if (auto ac = dynamic_cast<te::AudioClipBase*> (c))
+                {
+                    ac->setFadeIn (te::TimeDuration::fromSeconds (0.1));
+                    ac->setFadeOut (te::TimeDuration::fromSeconds (0.2));
+                    ac->setGainDB (-3.0f);
+                    fadeOk = std::abs (ac->getFadeIn().inSeconds() - 0.1) < 1e-3 && std::abs (ac->getGainDB() + 3.0f) < 0.01f;
+                }
+        tools::addMarker (edit, "Intro", bars (0));
+        tools::addMarker (edit, "Chorus", bars (1));
+        const bool markersOk = tools::markers (edit).size() == 2 && tools::markers (edit)[1]->getName() == "Chorus";
+        int scaleCount = 0;
+        for (int n = 60; n < 72; ++n) scaleCount += tools::inScale (n, 0, tools::scales()[0].mask) ? 1 : 0;
+        std::cout << "SELFTEST tools=" << (toolsOk ? "ok" : "FAILED") << " fades=" << (fadeOk ? "ok" : "FAILED")
+                  << " markers=" << (markersOk ? "ok" : "FAILED") << " cMajorNotes=" << scaleCount << std::endl;
+
         // save/reload round trip
         auto song = File::getSpecialLocation (File::tempDirectory).getChildFile ("selftest.cadenza");
         session->saveAs (song);
         const bool reopened = session->open (song) && te::getAudioTracks (*session->getEdit()).size() == 5;
+        const bool markersKept = reopened && tools::markers (*session->getEdit()).size() == 2;
+        std::cout << "SELFTEST markersAfterReopen=" << (markersKept ? "ok" : "FAILED") << std::endl;
 
         std::cout << "SELFTEST export=" << (ok ? "ok" : "FAILED") << " length=" << secs << "s peak=" << peak
                   << " reopen=" << (reopened ? "ok" : "FAILED") << " file=" << out.getFullPathName() << std::endl;
-        return ok && mp3ok && peak > 0.05f && secs > 3.0 && reopened;
+        return ok && mp3ok && peak > 0.05f && secs > 3.0 && reopened && stemsOk && toolsOk && fadeOk && markersOk && markersKept && scaleCount == 7;
     }
     std::unique_ptr<te::Engine> engine;
     std::unique_ptr<cadenza::Session> session;

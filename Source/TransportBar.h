@@ -106,6 +106,10 @@ public:
         sig.setTooltip (TRANS ("Time signature"));
         addAndMakeVisible (sig);
 
+        tap.setTooltip (TRANS ("Tap tempo - click in time with the music"));
+        tap.onClick = [this] { tapTempo(); };
+        addAndMakeVisible (tap);
+
         startTimerHz (25);
         timerCallback();
     }
@@ -139,6 +143,8 @@ public:
         r.removeFromLeft (124);
         sig.setBounds (r.removeFromRight (70).withTrimmedTop (14).withSizeKeepingCentre (70, 24));
         r.removeFromRight (6);
+        tap.setBounds (r.removeFromRight (38).withTrimmedTop (14).withSizeKeepingCentre (38, 22));
+        r.removeFromRight (2);
         bpm.setBounds (r.removeFromRight (70).withTrimmedTop (12));
     }
 
@@ -146,7 +152,24 @@ private:
     te::Edit& edit;
     Slider bpm;
     ComboBox sig;
+    TextButton tap { "TAP" };
+    std::vector<double> taps;
     String barsBeats, time;
+
+    // average of the last few taps; a pause of 2 seconds starts again
+    void tapTempo()
+    {
+        const double now = Time::getMillisecondCounterHiRes();
+        if (! taps.empty() && now - taps.back() > 2000.0) taps.clear();
+        taps.push_back (now);
+        if (taps.size() > 8) taps.erase (taps.begin());
+        if (taps.size() < 2) return;
+        const double avg = (taps.back() - taps.front()) / (double) (taps.size() - 1);
+        const double newBpm = jlimit (30.0, 300.0, std::round (600000.0 / avg) / 10.0);
+        if (taps.size() == 2) edit.getUndoManager().beginNewTransaction (TRANS ("Tap tempo"));
+        edit.tempoSequence.getTempo (0)->setBpm (newBpm);
+        bpm.setValue (newBpm, dontSendNotification);
+    }
 
     void timerCallback() override
     {

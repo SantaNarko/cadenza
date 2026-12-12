@@ -30,6 +30,10 @@
   - **Cadenza Synth**, a 4-oscillator synth with 13 presets (Soft Keys, Warm Pad, Deep Bass, Bright Lead, Pluck,
     Organ and more).
   - **Cadenza Drum Kit**, 12 drum sounds that are synthesised by the app itself, so they are free to use.
+- **Song markers**: right-click the ruler to mark Intro, Verse, Chorus, Bridge, Drop, Outro (or your own name); click a marker to jump there.
+- **Region tools**: fade in, fade out, gain and reverse for audio regions; transpose and humanize for MIDI regions (right-click a region).
+- **Scales in the piano roll**: highlight the notes of C major, A minor, blues, pentatonic and more, so every note fits.
+- **Tap tempo**: click TAP in time with the music to set the BPM.
 - **Automation**: draw volume, pan and effect changes over time (press **A** on a track).
 - **Loop and sound library**: drag ready-made drum, bass, chord and melody loops onto your song, preview them,
   or browse your own sound files (press **L**).
@@ -38,7 +42,7 @@
 - **Effects**: EQ, compressor, reverb, delay, chorus, phaser, filter and pitch shift.
 - **Plugins**: load your own **VST3** (and **AU** on macOS) instruments and effects.
 - **Import**: drop WAV, AIFF, FLAC, OGG, MP3 or MIDI files straight onto a track.
-- **Export**: save the whole song, or just the cycle range, as **WAV**, **MP3**, **FLAC** or **OGG**.
+- **Export**: save the whole song, or just the cycle range, as **WAV**, **MP3**, **FLAC** or **OGG**, or export **stems** (every track as its own WAV) for mixing elsewhere.
 - **English and Lithuanian**: change the language in the View menu.
 - **Welcome guide and demo song** the first time you open Cadenza.
 - **Undo and redo** for everything, plus a cycle (loop) range, tempo and time-signature settings, and
@@ -110,6 +114,17 @@ engine behind the Waveform DAW, and [JUCE](https://juce.com). The code is organi
 | `Source/Plugins.h` | Effect menus, plugin windows and the plugin scanner |
 | `Source/Instruments.h` | Synth presets and the synthesised drum kit |
 | `Source/TransportBar.h` | Play/record buttons, the position display and tempo |
+
+## Changes
+
+### 1.2.0
+- Export stems (every track as its own WAV)
+- Audio regions: fade in, fade out, gain and reverse
+- MIDI regions: transpose and humanize
+- Song markers on the ruler (Intro, Verse, Chorus...)
+- Scale highlighting in the piano roll
+- Tap tempo
+- The self test also checks stems, region tools and markers
 
 ## License
 

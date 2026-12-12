@@ -2,6 +2,7 @@
     Piano roll: draw, move, resize and delete notes; velocity lane; drum names. */
 #pragma once
 #include "Common.h"
+#include "ClipTools.h"
 #include "Instruments.h"
 
 namespace cadenza
@@ -29,6 +30,7 @@ public:
     }
 
     double gridBeats = 0.25;
+    int scaleRoot = -1, scaleMask = 0;   // -1 = no scale shown
     std::function<void()> onChanged;
 
     te::MidiClip* getClip() { return clip.get(); }
@@ -49,6 +51,19 @@ public:
             const bool inKit = ! isDrums || drumNameForNote (n).isNotEmpty();
             g.setColour (black ? Theme::bg : Theme::lane.brighter (inKit ? 0.03f : 0.0f));
             g.fillRect (grid.getX(), y, grid.getWidth(), rowH);
+            if (scaleRoot >= 0 && ! isDrums)
+            {
+                if (tools::inScale (n, scaleRoot, scaleMask))
+                {
+                    g.setColour (Theme::accent.withAlpha (n % 12 == scaleRoot ? 0.16f : 0.08f));
+                    g.fillRect (grid.getX(), y, grid.getWidth(), rowH);
+                }
+                else
+                {
+                    g.setColour (Colours::black.withAlpha (0.22f));
+                    g.fillRect (grid.getX(), y, grid.getWidth(), rowH);
+                }
+            }
             if (n % 12 == 0) { g.setColour (Theme::gridBar); g.drawHorizontalLine (y + rowH - 1, (float) grid.getX(), (float) grid.getRight()); }
         }
 
@@ -686,6 +701,27 @@ public:
             if (editor != nullptr) editor->gridBeats = g[grid.getSelectedId() - 1];
         };
         addAndMakeVisible (grid);
+        scale.addItem (TRANS ("No scale"), 1);
+        {
+            static const char* roots[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+            int id = 2;
+            for (auto& sc : tools::scales())
+            {
+                for (int r = 0; r < 12; ++r)
+                    scale.addItem (String (roots[r]) + " " + TRANS (sc.name), id++);
+            }
+        }
+        scale.setSelectedId (1, dontSendNotification);
+        scale.setTooltip (TRANS ("Highlight the notes of a scale"));
+        scale.onChange = [this]
+        {
+            if (editor == nullptr) return;
+            const int id = scale.getSelectedId();
+            if (id <= 1) editor->scaleRoot = -1;
+            else { editor->scaleRoot = (id - 2) % 12; editor->scaleMask = tools::scales()[(size_t) ((id - 2) / 12)].mask; }
+            editor->repaint();
+        };
+        addAndMakeVisible (scale);
         addAndMakeVisible (quantize);
         quantize.onClick = [this] { if (editor != nullptr) editor->quantizeSelectedOrAll(); };
         addAndMakeVisible (close);
@@ -726,6 +762,7 @@ public:
         {
             editor = std::make_unique<NoteEditor> (*c);
             grid.onChange();
+            scale.onChange();
             addChildComponent (*editor);
             isDrums = c->getTrack() != nullptr && getKind (*c->getTrack()) == TrackKind::drums;
             if (isDrums)
@@ -776,6 +813,8 @@ public:
             quantize.setBounds (bar.removeFromRight (80));
             bar.removeFromRight (6);
             grid.setBounds (bar.removeFromRight (80));
+            bar.removeFromRight (6);
+            scale.setBounds (bar.removeFromRight (170));
         }
         hint.setBounds (bar);
         if (editor != nullptr) editor->setBounds (r);
@@ -794,6 +833,7 @@ public:
         patterns.setVisible (st);
         quantize.setVisible (! st);
         grid.setVisible (! st);
+        scale.setVisible (! st && ! isDrums);
         hint.setText (st ? TRANS ("Click a cell to add or remove a hit  -  Shift-click: accent  -  Drag to paint")
                          : TRANS ("Click: add note  -  Drag: move  -  Drag end: length  -  Double/right-click: delete  -  Ctrl+wheel: zoom"),
                       dontSendNotification);
@@ -803,7 +843,7 @@ public:
 
 private:
     Label title, hint;
-    ComboBox grid;
+    ComboBox grid, scale;
     TextButton quantize { TRANS ("Quantize") }, close { TRANS ("Close") }, rollMode { TRANS ("Piano Roll") }, stepMode { TRANS ("Step Sequencer") };
     ComboBox patterns;
     std::unique_ptr<NoteEditor> editor;
