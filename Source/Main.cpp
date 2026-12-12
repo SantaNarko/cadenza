@@ -16,6 +16,7 @@
 #include "Plugins.h"
 #include "Mixer.h"
 #include "TransportBar.h"
+#include "Updater.h"
 #include "Browser.h"
 #include "Welcome.h"
 
@@ -35,6 +36,9 @@ public:
         setWantsKeyboardFocus (true);
         rebuild();
         startTimerHz (2);
+        // look for a newer Cadenza a little after start (at most once a day; not in the self test)
+        if (! JUCEApplication::getCommandLineParameters().containsIgnoreCase ("selftest"))
+            Timer::callAfterDelay (12000, [this] { CadenzaUpdate::check (false, &session.engine.getPropertyStorage().getPropertiesFile()); });
     }
 
     ~MainComponent() override
@@ -247,6 +251,7 @@ public:
             item (TRANS ("Open the Demo Song"), {}, [this] { confirmUnsaved ([this] { session.createDemoSong(); }); });
             item (TRANS ("Keyboard Shortcuts"), {}, [] { showShortcuts(); });
             item (TRANS ("Cadenza on GitHub"), {}, [] { URL ("https://github.com/SantaNarko/cadenza").launchInDefaultBrowser(); });
+            item (TRANS ("Check for Updates..."), {}, [this] { CadenzaUpdate::check (true, &session.engine.getPropertyStorage().getPropertiesFile()); });
             item (TRANS ("About Cadenza"), {}, [] { showAbout(); });
         }
         return m;
