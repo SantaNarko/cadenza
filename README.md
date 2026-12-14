@@ -126,6 +126,11 @@ engine behind the Waveform DAW, and [JUCE](https://juce.com). The code is organi
 - Tap tempo
 - The self test also checks stems, region tools and markers
 
+
+## Windows installer
+
+The Windows installer is made with [Nova Setup](https://github.com/SantaNarko/nova-setup). It needs no administrator rights, replaces an older Cadenza installation, and adds Cadenza to **Settings → Apps** with an uninstaller. If Windows SmartScreen warns you, choose **More info → Run anyway**. See the [code signing policy](CODE_SIGNING.md).
+
 ## License
 
 Cadenza is free software under the **GNU Affero General Public License v3.0**; see [LICENSE](LICENSE).

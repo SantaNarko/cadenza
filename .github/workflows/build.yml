@@ -25,16 +25,40 @@ jobs:
         run: cmake -S . -B build -A x64
       - name: Build
         run: cmake --build build --config Release --parallel
-      - name: Installer and portable zip
+      - name: Portable zip and the files for the installer
         shell: pwsh
         run: |
           $v = (Select-String -Path CMakeLists.txt -Pattern 'project\(Cadenza VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-          $env:CADENZA_VERSION = $v
-          New-Item -ItemType Directory -Force dist | Out-Null
-          choco install innosetup --no-progress -y
-          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}","${env:ProgramFiles}" -Recurse -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          & $iscc.FullName packaging\installer.iss
+          "V=$v" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force dist, app | Out-Null
+          Copy-Item build\Cadenza_artefacts\Release\Cadenza.exe, LICENSE app\
           Compress-Archive -Path build\Cadenza_artefacts\Release\Cadenza.exe, LICENSE -DestinationPath "dist\Cadenza-$v-Windows-portable.zip"
+      - name: Make the installer (Nova Setup)
+        uses: SantaNarko/nova-setup@main
+        with:
+          name: Cadenza
+          version: ${{ env.V }}
+          dir: app
+          exe: Cadenza.exe
+          out: dist/Cadenza-Setup-${{ env.V }}-Windows.exe
+          icon: Resources/icon.png
+          id: com.santanarko.cadenza
+          accent: "#8b6cff"
+          accent2: "#2ee6c5"
+          description: "Free music studio: record, arrange, mix and export songs."
+          description-lt: "Nemokama muzikos studija: įrašyk, dėliok, miksuok ir eksportuok dainas."
+          url: https://github.com/${{ github.repository }}
+          data: "%APPDATA%\\Cadenza"
+          file-types: ".cadenza=Cadenza Song"
+      - name: Sign the Windows files (when SignPath is set up)
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request'
+        uses: SantaNarko/nova-setup/sign@main
+        with:
+          files: dist/*.exe
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
       - uses: actions/upload-artifact@v4
         with:
           name: windows
