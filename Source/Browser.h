@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     The Library panel: built-in loops and your own audio/MIDI files. Drag anything onto a track,
     or double-click to drop it on the selected track at the playhead. */
 #pragma once

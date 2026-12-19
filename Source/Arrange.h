@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     The arrange window: ruler, track headers, lanes with clips, playhead.
     The waveform and recording drawing is adapted from the Tracktion Engine examples (GPLv3). */
 #pragma once

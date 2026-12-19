@@ -7,7 +7,7 @@
 
 namespace CadenzaUpdate
 {
-    inline const char* repo = "SantaNarko/cadenza";
+    inline const char* repo = "Vakajank-cy/cadenza";
 
     inline bool newerThan (const String& a, const String& b)
     {

@@ -27,8 +27,8 @@ endif()
 
 juce_add_gui_app(Cadenza
   PRODUCT_NAME "${APP_NAME}"
-  COMPANY_NAME "SantaNarko"
-  BUNDLE_ID "com.santanarko.cadenza"
+  COMPANY_NAME "Vakajank-cy"
+  BUNDLE_ID "com.vakajank.cadenza"
   MICROPHONE_PERMISSION_ENABLED TRUE
   MICROPHONE_PERMISSION_TEXT "Cadenza records your microphone or instrument into your songs"
   NEEDS_CURL FALSE

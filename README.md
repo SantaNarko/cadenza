@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SantaNarko/cadenza/releases/latest"><b>Download the latest version</b></a>
+  <a href="https://github.com/Vakajank-cy/cadenza/releases/latest"><b>Download the latest version</b></a>
 </p>
 
 ---
@@ -104,7 +104,7 @@ Your songs are saved as `.cadenza` files in `Documents/Cadenza`.
 You need CMake 3.22+ and a C++20 compiler: Visual Studio 2022, Xcode 15+ or GCC 11+.
 
 ```bash
-git clone --recurse-submodules https://github.com/SantaNarko/cadenza.git
+git clone --recurse-submodules https://github.com/Vakajank-cy/cadenza.git
 cd cadenza
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
@@ -161,7 +161,7 @@ engine behind the Waveform DAW, and [JUCE](https://juce.com). The code is organi
 
 ## Windows installer
 
-The Windows installer is made with [Nova Setup](https://github.com/SantaNarko/nova-setup). It needs no administrator rights, replaces an older Cadenza installation, and adds Cadenza to **Settings → Apps** with an uninstaller. If Windows SmartScreen warns you, choose **More info → Run anyway**. See the [code signing policy](CODE_SIGNING.md).
+The Windows installer is made with [Nova Setup](https://github.com/Vakajank-cy/nova-setup). It needs no administrator rights, replaces an older Cadenza installation, and adds Cadenza to **Settings → Apps** with an uninstaller. If Windows SmartScreen warns you, choose **More info → Run anyway**. See the [code signing policy](CODE_SIGNING.md).
 
 ## License
 

@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     Plugin menus, plugin windows (native VST3/AU editors or a generated one),
     and the plugin scanner. The window code follows the Tracktion Engine examples (GPLv3). */
 #pragma once

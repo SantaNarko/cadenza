@@ -1,5 +1,5 @@
 /*  Cadenza — a free, open-source music studio.
-    Copyright (C) 2026 SantaNarko
+    Copyright (C) 2026 Vakajank-cy
 
     This program is free software: you can redistribute it and/or modify it under the
     terms of the GNU Affero General Public License as published by the Free Software
@@ -368,7 +368,7 @@ public:
             item (TRANS ("Welcome Guide"), {}, [this] { showWelcome(); });
             item (TRANS ("Open the Demo Song"), {}, [this] { confirmUnsaved ([this] { session.createDemoSong(); }); });
             item (TRANS ("Keyboard Shortcuts"), {}, [] { showShortcuts(); });
-            item (TRANS ("Cadenza on GitHub"), {}, [] { URL ("https://github.com/SantaNarko/cadenza").launchInDefaultBrowser(); });
+            item (TRANS ("Cadenza on GitHub"), {}, [] { URL ("https://github.com/Vakajank-cy/cadenza").launchInDefaultBrowser(); });
             item (TRANS ("Check for Updates..."), {}, [this] { CadenzaUpdate::check (true, &session.engine.getPropertyStorage().getPropertiesFile()); });
             item (TRANS ("About Cadenza"), {}, [] { showAbout(); });
         }
@@ -900,7 +900,7 @@ private:
     {
         AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, TRANS ("About Cadenza"),
             String ("Cadenza ") + APP_VERSION + "\n" + TRANS ("A free, open-source music studio for Windows, macOS and Linux.") + "\n\n"
-            + TRANS ("Made by SantaNarko. Licensed under the GNU AGPL v3.") + "\n"
+            + TRANS ("Made by Vakajank-cy. Licensed under the GNU AGPL v3.") + "\n"
             + TRANS ("Built with Tracktion Engine and JUCE.") + "\n" + TRANS ("Piano, strings, bass and harp samples: VSCO-2 CE (CC0)."));
     }
 

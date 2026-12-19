@@ -34,7 +34,7 @@ jobs:
           Copy-Item build\Cadenza_artefacts\Release\Cadenza.exe, LICENSE app\
           Compress-Archive -Path build\Cadenza_artefacts\Release\Cadenza.exe, LICENSE -DestinationPath "dist\Cadenza-$v-Windows-portable.zip"
       - name: Make the installer (Nova Setup)
-        uses: SantaNarko/nova-setup@main
+        uses: Vakajank-cy/nova-setup@main
         with:
           name: Cadenza
           version: ${{ env.V }}
@@ -42,7 +42,7 @@ jobs:
           exe: Cadenza.exe
           out: dist/Cadenza-Setup-${{ env.V }}-Windows.exe
           icon: Resources/icon.png
-          id: com.santanarko.cadenza
+          id: com.vakajank.cadenza
           accent: "#8b6cff"
           accent2: "#2ee6c5"
           description: "Free music studio: record, arrange, mix and export songs."
@@ -52,7 +52,7 @@ jobs:
           file-types: ".cadenza=Cadenza Song"
       - name: Sign the Windows files (when SignPath is set up)
         if: vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request'
-        uses: SantaNarko/nova-setup/sign@main
+        uses: Vakajank-cy/nova-setup/sign@main
         with:
           files: dist/*.exe
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}

@@ -1,5 +1,5 @@
 /*  Cadenza — a free, open-source music studio.
-    Copyright (C) 2026 SantaNarko. Licensed under the GNU AGPL v3 (see LICENSE).
+    Copyright (C) 2026 Vakajank-cy. Licensed under the GNU AGPL v3 (see LICENSE).
 
     Built on Tracktion Engine and JUCE. Parts of the arrange view are adapted
     from the Tracktion Engine examples (GPLv3).

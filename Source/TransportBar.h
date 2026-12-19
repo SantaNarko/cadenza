@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3. */
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3. */
 #pragma once
 #include "Common.h"
 #include "Session.h"

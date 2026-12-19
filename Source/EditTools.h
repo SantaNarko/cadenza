@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     1.3: editing tools that work on the whole song: copy and paste regions, insert and delete bars,
     merge and repeat regions, normalize audio, duplicate and move tracks, MIDI export, song info. */
 #pragma once

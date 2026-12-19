@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     Built-in MIDI loops: drum beats, bass lines, chord progressions and arpeggios.
     They are written here as notes, so they follow the song's tempo and key-free of any copyright. */
 #pragma once

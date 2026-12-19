@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     The welcome guide shown the first time Cadenza starts (and from Help > Welcome Guide). */
 #pragma once
 #include "Common.h"

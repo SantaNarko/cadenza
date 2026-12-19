@@ -1,4 +1,4 @@
-/*  Cadenza — Copyright (C) 2026 SantaNarko. GNU AGPL v3.
+/*  Cadenza — Copyright (C) 2026 Vakajank-cy. GNU AGPL v3.
     Turns a rendered WAV into an MP3 with the shine encoder (LGPL, third_party/shine). */
 #pragma once
 #include "Common.h"
