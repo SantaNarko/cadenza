@@ -196,7 +196,8 @@ public:
         p.useMasterPlugins = true;
         p.sampleRateForAudio = 44100.0;
         p.bitDepth = 24;
-        p.shouldNormalise = false;
+        p.shouldNormalise = engine.getPropertyStorage().getPropertiesFile().getBoolValue ("cadenzaNormalize", false);
+        p.normaliseToLevelDb = -0.3f;
         p.realTimeRender = false;
         p.canRenderInMono = false;
         p.ditheringEnabled = true;

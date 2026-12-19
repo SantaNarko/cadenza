@@ -34,6 +34,22 @@
 - **Region tools**: fade in, fade out, gain and reverse for audio regions; transpose and humanize for MIDI regions (right-click a region).
 - **Scales in the piano roll**: highlight the notes of C major, A minor, blues, pentatonic and more, so every note fits.
 - **Tap tempo**: click TAP in time with the music to set the BPM.
+- **Note tools** (piano roll **Tools** button, or right-click a MIDI region): legato, reverse, invert, double/half speed,
+  velocity (set, louder, softer, crescendo, decrescendo), make chords (triad in the scale, major, minor, seventh, power
+  chord, octave), arpeggiate, strum, set note length, quantize starts and ends, swing, snap to the scale, remove
+  duplicates, and **Generate a Melody** in the chosen scale.
+- **Piano roll editing**: copy, cut, paste and duplicate notes (Ctrl/Cmd + C/X/V/D), nudge with the arrow keys,
+  Ctrl/Cmd-drag to select several notes, Ctrl/Cmd-click a key to select every note of that pitch, Alt + wheel for taller rows.
+  14 scales, including Phrygian, Lydian, Mixolydian, Locrian, melodic minor, whole tone and chromatic.
+- **More drum patterns**: Reggaeton, Funk, Disco, Drum & Bass, Bossa Nova and a **Random Beat** in the step sequencer.
+- **Region tools**: copy, cut and paste regions, repeat them (x2 to x16), merge MIDI regions, give a region its own colour,
+  set the cycle to a region, normalize audio and change its pitch without changing its speed.
+- **Insert or delete a bar** anywhere in the song (everything after it moves).
+- **Track tools**: duplicate a track, move it up or down, reset volume and pan, select all its regions, 16 track colours,
+  unmute all, clear all solos, hide all automation.
+- **Export MIDI** (`.mid`) of the whole song, **Song Info** (length, tracks, regions, notes...).
+- **Safety**: automatic backup every 5 minutes, Save a Backup Copy, Revert to Saved, and a master limiter so songs never clip.
+- **Options**: metronome volume and accent, two-bar count-in, normalize exported songs, musical-typing octave, full screen.
 - **Automation**: draw volume, pan and effect changes over time (press **A** on a track).
 - **Loop and sound library**: drag ready-made drum, bass, chord and melody loops onto your song, preview them,
   or browse your own sound files (press **L**).
@@ -76,6 +92,12 @@ Your songs are saved as `.cadenza` files in `Documents/Cadenza`.
 | X | Mixer | Ctrl/Cmd + wheel | Zoom |
 | K | Musical typing keyboard | Shift + wheel | Scroll sideways |
 | Z | Zoom to fit | Alt + drag | Copy a region |
+| G | Change the snap | Ctrl/Cmd + C / X / V | Copy, cut, paste |
+| Left / Right | Nudge regions, or move by a bar | Ctrl/Cmd + L | Cycle to the selection |
+| Up / Down | Select the track above / below | Ctrl/Cmd + Shift + D | Duplicate track |
+| Home / End | Start / end of the song | Ctrl/Cmd + I | Song info |
+| , / . | Previous / next marker | + / - | Tempo up / down |
+| F11 | Full screen | Ctrl/Cmd + drag (piano roll) | Select notes |
 
 ## Build it yourself
 
@@ -114,8 +136,18 @@ engine behind the Waveform DAW, and [JUCE](https://juce.com). The code is organi
 | `Source/Plugins.h` | Effect menus, plugin windows and the plugin scanner |
 | `Source/Instruments.h` | Synth presets and the synthesised drum kit |
 | `Source/TransportBar.h` | Play/record buttons, the position display and tempo |
+| `Source/ClipTools.h` | Note tools (legato, chords, arpeggio, swing...), scales and markers |
+| `Source/EditTools.h` | Song-wide tools: region clipboard, bars, merge, normalize, tracks, MIDI export |
 
 ## Changes
+
+### 1.3.0
+- 50 new features: note tools (legato, reverse, invert, speed, velocity, chords, arpeggio, strum, note length,
+  swing, snap to scale, remove duplicates, melody generator), note copy/paste/nudge/rubber-band selection,
+  7 more scales, 5 more drum patterns and a random beat, region copy/cut/paste/repeat/merge/colour/normalize/pitch,
+  insert and delete bars, duplicate and move tracks, MIDI export, song info, autosave and backups, master limiter,
+  metronome volume, two-bar count-in, full screen, and many new keyboard shortcuts (see above)
+- The self test also checks all the new tools
 
 ### 1.2.0
 - Export stems (every track as its own WAV)

@@ -7,6 +7,7 @@
 #include "Session.h"
 #include "Loops.h"
 #include "ClipTools.h"
+#include "EditTools.h"
 
 namespace cadenza
 {
@@ -238,8 +239,7 @@ public:
     void paint (Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced (0.5f, 1.0f);
-        auto colour = clip->getColour();
-        if (auto t = clip->getTrack()) colour = colourFor (*t);
+        auto colour = colourFor (*clip);
         const bool selected = vs.selection.isSelected (clip.get());
         const bool muted = clip->isMuted();
 
@@ -280,6 +280,7 @@ public:
             fade (ac->getFadeOut().inSeconds(), false);
             String tags;
             if (ac->getIsReversed()) tags << TRANS ("reversed") << "  ";
+            if (std::abs (ac->getPitchChange()) > 0.01f) tags << (ac->getPitchChange() > 0 ? "+" : "") << String (ac->getPitchChange(), 0) << " st  ";
             if (std::abs (ac->getGainDB()) > 0.01f) tags << (ac->getGainDB() > 0 ? "+" : "") << String (ac->getGainDB(), 0) << " dB";
             if (tags.isNotEmpty())
             {
@@ -494,6 +495,35 @@ private:
                 c->setStart (clip->getPosition().getEnd(), false, true);
         });
         m.addItem (clip->isMuted() ? TRANS ("Unmute") : TRANS ("Mute"), [this] { clip->setMuted (! clip->isMuted()); repaint(); });
+
+        // 1.3
+        auto& umAll = vs.edit.getUndoManager();
+        m.addItem (TRANS ("Copy"), [this] { edittools::copyClips (vs.edit, selectedOrThis()); });
+        m.addItem (TRANS ("Cut"), [this, &umAll]
+        {
+            auto sel = selectedOrThis();
+            if (! edittools::copyClips (vs.edit, sel)) return;
+            umAll.beginNewTransaction ("Cut");
+            vs.selection.deselectAll();
+            for (auto c : sel) c->removeFromParent();
+        });
+        PopupMenu rep;
+        for (int n : { 1, 3, 7, 15 })
+            rep.addItem ("x" + String (n + 1), [this, n, &umAll] { umAll.beginNewTransaction ("Repeat"); edittools::repeatClip (*clip, n); });
+        m.addSubMenu (TRANS ("Repeat"), rep);
+        m.addItem (TRANS ("Set Cycle to This Region"), [this]
+        {
+            auto& t = vs.edit.getTransport();
+            t.setLoopRange (clip->getPosition().time);
+            t.looping = true;
+        });
+        PopupMenu col;
+        col.addItem (TRANS ("Track Colour"), true, (int) clip->state.getProperty (clipColourID, -1) < 0,
+                     [this, &umAll] { umAll.beginNewTransaction(); clip->state.removeProperty (clipColourID, &umAll); repaint(); });
+        for (int i = 0; i < Theme::numTrackColours; ++i)
+            col.addColouredItem (1000 + i, TRANS ("Colour") + " " + String (i + 1), Theme::trackColour (i), true,
+                                 (int) clip->state.getProperty (clipColourID, -1) == i);
+        m.addSubMenu (TRANS ("Region Colour"), col);
         if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
         {
             auto& um = vs.edit.getUndoManager();
@@ -516,6 +546,18 @@ private:
             m.addSubMenu (TRANS ("Fade Out"), fout);
             m.addSubMenu (TRANS ("Gain"), gain);
             m.addItem (TRANS ("Reverse"), true, ac->getIsReversed(), [this, ac, &um] { um.beginNewTransaction(); ac->setIsReversed (! ac->getIsReversed()); repaint(); });
+            m.addItem (TRANS ("Normalize"), [this, ac, &um]
+            {
+                um.beginNewTransaction ("Normalize");
+                if (! edittools::normalize (*ac))
+                    AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, TRANS ("Normalize"), TRANS ("This region is silent."));
+                repaint();
+            });
+            PopupMenu pitch;
+            for (int st : { 12, 7, 5, 2, 1, 0, -1, -2, -5, -7, -12 })
+                pitch.addItem ((st > 0 ? "+" : "") + String (st) + (st == 0 ? "" : " " + TRANS ("semitones")), true, std::abs (ac->getPitchChange() - (float) st) < 0.01f,
+                               [this, ac, st, &um] { um.beginNewTransaction ("Pitch"); edittools::setAudioPitch (*ac, (float) st); repaint(); });
+            m.addSubMenu (TRANS ("Pitch (keeps the speed)"), pitch);
         }
         if (mc != nullptr)
         {
@@ -536,10 +578,38 @@ private:
                     }
                 });
             m.addSubMenu (TRANS ("Quantize"), q);
+            m.addSubMenu (TRANS ("Note Tools"), tools::noteToolsMenu (mc, {}, -1, 0, [this] { repaint(); }));
+            Array<te::MidiClip*> midiSel;
+            for (auto c : vs.selection.getItemsOfType<te::MidiClip>()) midiSel.add (c);
+            if (midiSel.size() > 1)
+                m.addItem (TRANS ("Merge Selected Regions"), [this, midiSel, &um]
+                {
+                    um.beginNewTransaction ("Merge regions");
+                    if (auto merged = edittools::mergeMidiClips (midiSel)) vs.selection.selectOnly (merged);
+                    else AlertWindow::showMessageBoxAsync (MessageBoxIconType::InfoIcon, TRANS ("Merge"), TRANS ("Only regions on the same track can be merged."));
+                });
         }
         m.addSeparator();
         m.addItem (TRANS ("Delete"), [c = clip] { c->removeFromParent(); });
-        m.showMenuAsync ({});
+        m.showMenuAsync ({}, [this] (int r)
+        {
+            if (r >= 1000 && r < 1000 + Theme::numTrackColours)
+            {
+                auto& um = vs.edit.getUndoManager();
+                um.beginNewTransaction ("Region colour");
+                for (auto c : selectedOrThis()) c->state.setProperty (clipColourID, r - 1000, &um);
+                if (auto p = getParentComponent()) p->repaint();
+                repaint();
+            }
+        });
+    }
+
+    Array<te::Clip*> selectedOrThis()
+    {
+        Array<te::Clip*> sel;
+        for (auto c : vs.selection.getItemsOfType<te::Clip>()) sel.add (c);
+        if (! sel.contains (clip.get())) sel = { clip.get() };
+        return sel;
     }
 };
 
@@ -678,6 +748,25 @@ public:
             auto at = vs.snapTime (vs.xToTime (e.x));
             if (isInstrument (*track))
                 m.addItem (TRANS ("New MIDI Region"), [this, at] { createMidiClip (at); });
+            m.addItem (TRANS ("Paste"), ! edittools::RegionClipboard::get().isEmpty(), false, [this, at]
+            {
+                vs.edit.getUndoManager().beginNewTransaction ("Paste");
+                auto made = edittools::pasteClips (vs.edit, *track, at);
+                vs.selection.deselectAll();
+                for (auto c : made) vs.selection.addToSelection (c);
+            });
+            const auto bar = edittools::barStart (vs.edit, vs.xToTime (e.x));
+            m.addItem (TRANS ("Insert a Bar Here"), [this, bar]
+            {
+                vs.edit.getUndoManager().beginNewTransaction ("Insert bar");
+                edittools::insertTime (vs.edit, bar, edittools::barLength (vs.edit, bar));
+            });
+            m.addItem (TRANS ("Delete This Bar"), [this, bar]
+            {
+                vs.edit.getUndoManager().beginNewTransaction ("Delete bar");
+                edittools::deleteTime (vs.edit, { bar, bar + edittools::barLength (vs.edit, bar) });
+            });
+            m.addSeparator();
             m.addItem (TRANS ("Import Audio File..."), [this, at]
             {
                 chooser = std::make_unique<FileChooser> ("Import audio", File::getSpecialLocation (File::userMusicDirectory),
@@ -1226,10 +1315,24 @@ public:
             PopupMenu m;
             m.addItem (TRANS ("Rename"), [this] { name.showEditor(); });
             PopupMenu colours;
-            for (int i = 0; i < 8; ++i)
-                colours.addColouredItem (100 + i, "Colour " + String (i + 1), Theme::trackColour (i), true, false,
-                                         nullptr);
+            for (int i = 0; i < Theme::numTrackColours; ++i)
+                colours.addColouredItem (100 + i, TRANS ("Colour") + " " + String (i + 1), Theme::trackColour (i), true,
+                                         (int) track->state.getProperty (colourIndexID, 0) == i, nullptr);
             m.addSubMenu (TRANS ("Colour"), colours);
+            // 1.3
+            auto& um = vs.edit.getUndoManager();
+            m.addItem (TRANS ("Duplicate Track"), [this, &um] { um.beginNewTransaction ("Duplicate track"); if (auto t = edittools::duplicateTrack (*track)) vs.selection.selectOnly (t); });
+            m.addItem (TRANS ("Move Up"), te::getAudioTracks (vs.edit).getFirst() != track.get(), false,
+                       [this, &um] { um.beginNewTransaction ("Move track"); edittools::moveTrack (*track, true); });
+            m.addItem (TRANS ("Move Down"), te::getAudioTracks (vs.edit).getLast() != track.get(), false,
+                       [this, &um] { um.beginNewTransaction ("Move track"); edittools::moveTrack (*track, false); });
+            m.addItem (TRANS ("Select All Regions on This Track"), [this]
+            {
+                vs.selection.deselectAll();
+                for (auto c : track->getClips()) vs.selection.addToSelection (c);
+            });
+            m.addItem (TRANS ("Reset Volume and Pan"), [this, &um] { um.beginNewTransaction(); edittools::resetVolumeAndPan (*track); });
+            m.addSeparator();
             if (vs.selection.getItemsOfType<te::AudioTrack>().size() > 1)
                 m.addItem (TRANS ("Group Selected Tracks"), [this] { session.groupSelectedTracks(); });
             if (groupOf (*track) > 0)
@@ -1238,7 +1341,7 @@ public:
             if (! vs.selection.isSelected (track.get())) vs.selection.selectOnly (track.get());
             m.showMenuAsync ({}, [this] (int r)
             {
-                if (r >= 100)
+                if (r >= 100 && r < 100 + Theme::numTrackColours)
                 {
                     track->state.setProperty (colourIndexID, r - 100, nullptr);
                     track->setColour (Theme::trackColour (r - 100));

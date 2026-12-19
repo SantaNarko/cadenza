@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "ClipTools.h"
 #include "Instruments.h"
+#include "EditTools.h"
 
 namespace cadenza
 {
@@ -112,6 +113,15 @@ public:
             }
         }
 
+        // rubber-band selection
+        if (drag.mode == DragMode::marquee)
+        {
+            g.setColour (Theme::accent.withAlpha (0.18f));
+            g.fillRect (drag.box);
+            g.setColour (Theme::accent);
+            g.drawRect (drag.box, 1);
+        }
+
         // velocity lane
         auto vel = Rectangle<int> (grid.getX(), getHeight() - velH, grid.getWidth(), velH);
         g.setColour (Theme::panel);
@@ -176,6 +186,17 @@ public:
         drag = {};
         drag.start = e.getPosition();
 
+        if (e.x < keyW && (e.mods.isCommandDown() || e.mods.isCtrlDown()))
+        {
+            // Ctrl/Cmd-click a key: select every note of that pitch
+            const int pitch = yToNote (e.y);
+            if (! e.mods.isShiftDown()) selected.clear();
+            for (auto n : clip->getSequence().getNotes())
+                if (n->getNoteNumber() == pitch && ! selected.contains (n->state)) selected.add (n->state);
+            repaint();
+            return;
+        }
+
         if (e.x < keyW)
         {
             heldKey = yToNote (e.y);
@@ -199,6 +220,17 @@ public:
                 clip->getSequence().removeNote (*hit, um);
             }
             changed();
+            return;
+        }
+
+        if (hit == nullptr && (e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isAltDown()))
+        {
+            // Ctrl/Cmd (or Alt) + drag on an empty spot: rubber-band selection
+            if (! e.mods.isShiftDown()) selected.clear();
+            drag.mode = DragMode::marquee;
+            drag.box = { e.x, e.y, 0, 0 };
+            drag.before = selected;
+            repaint();
             return;
         }
 
@@ -255,6 +287,16 @@ public:
         }
 
         if (drag.mode == DragMode::velocity) { setVelocityAt (e.getPosition()); return; }
+        if (drag.mode == DragMode::marquee)
+        {
+            drag.box = Rectangle<int> (drag.start, e.getPosition());
+            selected = drag.before;
+            for (auto n : clip->getSequence().getNotes())
+                if (noteRect (*n).intersects (drag.box) && ! selected.contains (n->state))
+                    selected.add (n->state);
+            repaint();
+            return;
+        }
         if (drag.mode == DragMode::none) return;
 
         auto dBeats = (e.x - drag.start.x) / pxPerBeat;
@@ -296,7 +338,14 @@ public:
 
     void mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w) override
     {
-        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+        if (e.mods.isAltDown())
+        {
+            // Alt + wheel: taller or shorter rows
+            const int centre = yToNote (e.y);
+            rowH = jlimit (6, 32, rowH + (w.deltaY > 0 ? 2 : -2));
+            topNote = jlimit (visibleRows(), 127, centre + (e.y / rowH));
+        }
+        else if (e.mods.isCommandDown() || e.mods.isCtrlDown())
         {
             auto anchor = xToBeat (e.x);
             pxPerBeat = jlimit (12.0, 600.0, pxPerBeat * (w.deltaY > 0 ? 1.15 : 1 / 1.15));
@@ -330,6 +379,23 @@ public:
             repaint();
             return true;
         }
+        const auto cmd = ModifierKeys::commandModifier;
+        if (k == KeyPress ('c', cmd, 0)) { copyNotes(); return true; }
+        if (k == KeyPress ('x', cmd, 0)) { copyNotes(); um->beginNewTransaction ("Cut notes"); for (auto n : getSelectedNotes()) clip->getSequence().removeNote (*n, um); selected.clear(); changed(); return true; }
+        if (k == KeyPress ('v', cmd, 0)) { pasteNotes (false); return true; }
+        if (k == KeyPress ('d', cmd, 0)) { copyNotes(); pasteNotes (true); return true; }
+        if (k == KeyPress::leftKey || k == KeyPress::rightKey)
+        {
+            // nudge by the grid (Shift: by a beat)
+            um->beginNewTransaction ("Nudge notes");
+            const double step = k.getModifiers().isShiftDown() ? 1.0 : (gridBeats > 0 ? gridBeats : 0.25);
+            const double d = k == KeyPress::leftKey ? -step : step;
+            for (auto n : getSelectedNotes())
+                n->setStartAndLength (te::BeatPosition::fromBeats (jmax (0.0, n->getStartBeat().inBeats() + d)), n->getLengthBeats(), um);
+            changed();
+            return true;
+        }
+        if (k == KeyPress::escapeKey) { selected.clear(); repaint(); return true; }
         if (k == KeyPress::upKey || k == KeyPress::downKey)
         {
             um->beginNewTransaction();
@@ -354,6 +420,51 @@ public:
         changed();
     }
 
+    Array<te::MidiNote*> getSelectedNotes()
+    {
+        Array<te::MidiNote*> r;
+        if (clip == nullptr) return r;
+        for (auto n : clip->getSequence().getNotes())
+            if (selected.contains (n->state)) r.add (n);
+        return r;
+    }
+
+    // Note clipboard, shared by every piano roll (so notes can be pasted into another region).
+    struct CopiedNote { int note; double start, length; int velocity; };
+    static std::vector<CopiedNote>& noteClipboard() { static std::vector<CopiedNote> c; return c; }
+
+    void copyNotes()
+    {
+        auto notes = getSelectedNotes();
+        if (notes.isEmpty()) return;
+        double first = 1e9;
+        for (auto n : notes) first = jmin (first, n->getStartBeat().inBeats());
+        auto& cb = noteClipboard();
+        cb.clear();
+        for (auto n : notes) cb.push_back ({ n->getNoteNumber(), n->getStartBeat().inBeats() - first, n->getLengthBeats().inBeats(), n->getVelocity() });
+        pasteAnchor = first;
+    }
+
+    /** Pastes at the playhead (when it is inside the region), or right after the copied notes. */
+    void pasteNotes (bool afterCopied)
+    {
+        auto& cb = noteClipboard();
+        if (cb.empty() || clip == nullptr) return;
+        auto um = &clip->edit.getUndoManager();
+        um->beginNewTransaction (afterCopied ? "Duplicate notes" : "Paste notes");
+        double span = 0;
+        for (auto& n : cb) span = jmax (span, n.start + n.length);
+        double at = pasteAnchor + snap (span + (gridBeats > 0 ? gridBeats * 0.49 : 0.0), false);
+        const double play = clip->getContentBeatAtTime (clip->edit.getTransport().getPosition()).inBeats();
+        if (! afterCopied && play >= 0 && play < clipLengthBeats()) at = snap (play, true);
+        selected.clear();
+        for (auto& n : cb)
+            if (auto* added = clip->getSequence().addNote (n.note, te::BeatPosition::fromBeats (at + n.start), te::BeatDuration::fromBeats (n.length), n.velocity, 0, um))
+                selected.add (added->state);
+        pasteAnchor = at;
+        changed();
+    }
+
     void setClip (te::MidiClip* c)
     {
         if (clip != nullptr) clip->state.removeListener (this);
@@ -370,11 +481,12 @@ private:
     int rowH = 14, topNote = 84, heldKey = -1;
     double pxPerBeat = 80.0, viewBeat = 0.0, lastLength = 0.0;
     int lastVelocity = 100;
+    double pasteAnchor = 0.0;
     Array<ValueTree> selected;
 
-    enum class DragMode { none, move, resize, velocity };
+    enum class DragMode { none, move, resize, velocity, marquee };
     struct Orig { ValueTree state; double start, length; int note; };
-    struct Drag { DragMode mode = DragMode::none; Point<int> start; ValueTree note; std::vector<Orig> originals; } drag;
+    struct Drag { DragMode mode = DragMode::none; Point<int> start; ValueTree note; std::vector<Orig> originals; Rectangle<int> box; Array<ValueTree> before; } drag;
 
     Rectangle<int> gridArea() const    { return getLocalBounds().withTrimmedLeft (keyW).withTrimmedBottom (velH); }
     int visibleRows() const            { return jmax (1, gridArea().getHeight() / rowH); }
@@ -416,13 +528,6 @@ private:
         return nullptr;
     }
 
-    Array<te::MidiNote*> getSelectedNotes()
-    {
-        Array<te::MidiNote*> r;
-        for (auto n : clip->getSequence().getNotes())
-            if (selected.contains (n->state)) r.add (n);
-        return r;
-    }
 
     void setVelocityAt (Point<int> p)
     {
@@ -605,6 +710,13 @@ public:
         clearAll();
         auto um = &clip->edit.getUndoManager();
         const int steps = numSteps();
+        if (name == "Random")
+        {
+            for (auto [st, note] : edittools::randomDrumPattern (steps, 0))
+                addHit (note, st, um, note == 42 ? (st % 2 ? 70 : 95) : 105);
+            repaint();
+            return;
+        }
         for (int st = 0; st < steps; ++st)
         {
             const int s16 = st % 16;
@@ -634,6 +746,40 @@ public:
                 if (s16 == 8) addHit (39, st, um, 120);
                 addHit (42, st, um, s16 % 2 ? 70 : 100);
             }
+            // 1.3
+            else if (name == "Reggaeton")
+            {
+                if (s16 % 4 == 0) addHit (36, st, um);
+                if (s16 == 3 || s16 == 6 || s16 == 11 || s16 == 14) addHit (38, st, um, 110);
+                if (s16 % 2 == 0) addHit (42, st, um, 80);
+            }
+            else if (name == "Funk")
+            {
+                if (s16 == 0 || s16 == 3 || s16 == 10) addHit (36, st, um);
+                if (s16 == 4 || s16 == 12) addHit (38, st, um, 120);
+                if (s16 == 7 || s16 == 15) addHit (38, st, um, 55);   // ghost notes
+                addHit (42, st, um, s16 % 2 ? 65 : 95);
+            }
+            else if (name == "Disco")
+            {
+                if (s16 % 4 == 0) addHit (36, st, um);
+                if (s16 == 4 || s16 == 12) addHit (38, st, um, 115);
+                if (s16 % 4 == 2) addHit (46, st, um, 100);
+                else addHit (42, st, um, 70);
+            }
+            else if (name == "Drum & Bass")
+            {
+                if (s16 == 0 || s16 == 10) addHit (36, st, um);
+                if (s16 == 4 || s16 == 12) addHit (38, st, um, 120);
+                if (s16 % 2 == 0) addHit (51, st, um, 85);
+            }
+            else if (name == "Bossa Nova")
+            {
+                if (s16 == 0 || s16 == 3 || s16 == 8 || s16 == 11) addHit (36, st, um, 90);
+                if (s16 == 0 || s16 == 3 || s16 == 6 || s16 == 10 || s16 == 13) addHit (37, st, um, 95);
+                if (s16 % 2 == 0) addHit (70, st, um, 70);
+            }
+
         }
         repaint();
     }
@@ -724,27 +870,41 @@ public:
         addAndMakeVisible (scale);
         addAndMakeVisible (quantize);
         quantize.onClick = [this] { if (editor != nullptr) editor->quantizeSelectedOrAll(); };
+        addAndMakeVisible (toolsButton);
+        toolsButton.setTooltip (TRANS ("Note tools: legato, chords, arpeggio, strum, swing, velocity, melody..."));
+        toolsButton.onClick = [this]
+        {
+            if (editor == nullptr || editor->getClip() == nullptr) return;
+            Component::SafePointer<NoteEditor> ed (editor.get());
+            tools::noteToolsMenu (editor->getClip(), editor->getSelectedNotes(), editor->scaleRoot, editor->scaleMask,
+                                  [ed] { if (ed) ed->repaint(); })
+                .showMenuAsync (PopupMenu::Options().withTargetComponent (toolsButton));
+        };
         addAndMakeVisible (close);
         close.onClick = [this] { if (onClose) onClose(); };
 
         for (auto* b : { &rollMode, &stepMode }) { addChildComponent (b); b->setClickingTogglesState (false); }
         rollMode.onClick = [this] { showSteps = false; update(); };
         stepMode.onClick = [this] { showSteps = true; update(); };
-        patterns.addItemList ({ "Four on the Floor", "Hip-Hop", "Rock", "Trap", TRANS ("Clear") }, 1);
+        static const StringArray patternNames { "Four on the Floor", "Hip-Hop", "Rock", "Trap", "Reggaeton", "Funk", "Disco", "Drum & Bass", "Bossa Nova" };
+        patterns.addItemList (patternNames, 1);
+        patterns.addSeparator();
+        patterns.addItem (TRANS ("Random Beat"), 100);
+        patterns.addItem (TRANS ("Clear"), 101);
         patterns.setTextWhenNothingSelected (TRANS ("Patterns..."));
         patterns.onChange = [this]
         {
             if (steps != nullptr)
             {
-                static const char* names[] = { "Four on the Floor", "Hip-Hop", "Rock", "Trap" };
                 const int id = patterns.getSelectedId();
-                if (id == 5) steps->clearAll();
-                else if (id >= 1 && id <= 4) steps->loadPattern (names[id - 1]);
+                if (id == 101) steps->clearAll();
+                else if (id == 100) steps->loadPattern ("Random");
+                else if (id >= 1 && id <= patternNames.size()) steps->loadPattern (patternNames[id - 1]);
             }
             patterns.setSelectedId (0, dontSendNotification);
         };
         addChildComponent (patterns);
-        hint.setText (TRANS ("Click: add note  -  Drag: move  -  Drag end: length  -  Double/right-click: delete  -  Ctrl+wheel: zoom"),
+        hint.setText (TRANS ("Click: add note  -  Drag: move  -  Ctrl+drag: select  -  Ctrl+C/V: copy/paste  -  Alt+wheel: row height"),
                       dontSendNotification);
         hint.setColour (Label::textColourId, Theme::textFaint);
         hint.setFont (FontOptions (11.5f));
@@ -812,6 +972,8 @@ public:
         {
             quantize.setBounds (bar.removeFromRight (80));
             bar.removeFromRight (6);
+            toolsButton.setBounds (bar.removeFromRight (70));
+            bar.removeFromRight (6);
             grid.setBounds (bar.removeFromRight (80));
             bar.removeFromRight (6);
             scale.setBounds (bar.removeFromRight (170));
@@ -832,10 +994,11 @@ public:
         stepMode.setToggleState (st, dontSendNotification);
         patterns.setVisible (st);
         quantize.setVisible (! st);
+        toolsButton.setVisible (! st);
         grid.setVisible (! st);
         scale.setVisible (! st && ! isDrums);
         hint.setText (st ? TRANS ("Click a cell to add or remove a hit  -  Shift-click: accent  -  Drag to paint")
-                         : TRANS ("Click: add note  -  Drag: move  -  Drag end: length  -  Double/right-click: delete  -  Ctrl+wheel: zoom"),
+                         : TRANS ("Click: add note  -  Drag: move  -  Ctrl+drag: select  -  Ctrl+C/V: copy/paste  -  Alt+wheel: row height"),
                       dontSendNotification);
         resized();
         repaint();
@@ -844,7 +1007,7 @@ public:
 private:
     Label title, hint;
     ComboBox grid, scale;
-    TextButton quantize { TRANS ("Quantize") }, close { TRANS ("Close") }, rollMode { TRANS ("Piano Roll") }, stepMode { TRANS ("Step Sequencer") };
+    TextButton quantize { TRANS ("Quantize") }, toolsButton { TRANS ("Tools") }, close { TRANS ("Close") }, rollMode { TRANS ("Piano Roll") }, stepMode { TRANS ("Step Sequencer") };
     ComboBox patterns;
     std::unique_ptr<NoteEditor> editor;
     std::unique_ptr<StepGrid> steps;

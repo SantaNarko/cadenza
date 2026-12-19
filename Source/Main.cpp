@@ -12,6 +12,7 @@
 #include "ViewState.h"
 #include "Arrange.h"
 #include "ClipTools.h"
+#include "EditTools.h"
 #include "PianoRoll.h"
 #include "Plugins.h"
 #include "Mixer.h"
@@ -109,6 +110,39 @@ public:
         if (k == KeyPress ('b', cmd, 0))                 { exportSong(); return true; }
         if (k == KeyPress::deleteKey || k == KeyPress::backspaceKey) { um.beginNewTransaction(); session.deleteSelected(); return true; }
 
+        // 1.3
+        if (k == KeyPress ('c', cmd, 0))                 { copyRegions(); return true; }
+        if (k == KeyPress ('x', cmd, 0))                 { cutRegions(); return true; }
+        if (k == KeyPress ('v', cmd, 0))                 { pasteRegions(); return true; }
+        if (k == KeyPress ('l', cmd, 0))                 { cycleToSelection(); return true; }
+        if (k == KeyPress ('d', cmd | ModifierKeys::shiftModifier, 0)) { duplicateTrack(); return true; }
+        if (k == KeyPress ('i', cmd, 0))                 { showSongInfo(); return true; }
+        if (k == KeyPress (KeyPress::F11Key))            { toggleFullScreen(); return true; }
+        if (k == KeyPress (KeyPress::homeKey))           { edit->getTransport().setPosition (0s); return true; }
+        if (k == KeyPress (KeyPress::endKey))            { edit->getTransport().setPosition (te::TimePosition() + edit->getLength()); return true; }
+        if (k.getKeyCode() == KeyPress::leftKey || k.getKeyCode() == KeyPress::rightKey)
+        {
+            const bool right = k.getKeyCode() == KeyPress::rightKey;
+            if (! session.selection.getItemsOfType<te::Clip>().isEmpty()) nudgeRegions (right, k.getModifiers().isShiftDown());
+            else moveByBar (right);
+            return true;
+        }
+        if (k.getKeyCode() == KeyPress::upKey || k.getKeyCode() == KeyPress::downKey)
+        {
+            selectNeighbourTrack (k.getKeyCode() == KeyPress::upKey);
+            return true;
+        }
+
+        if (k.getModifiers().isAnyModifierKeyDown() && ! k.getModifiers().isShiftDown())
+            return false;
+        switch (k.getTextCharacter())
+        {
+            case '+': case '=': nudgeTempo (1.0); return true;
+            case '-': case '_': nudgeTempo (-1.0); return true;
+            case ',': jumpToMarker (false); return true;
+            case '.': jumpToMarker (true); return true;
+            default: break;
+        }
         if (k.getModifiers().isAnyModifierKeyDown())
             return false;
 
@@ -123,6 +157,7 @@ public:
             case 'y': case 'l': toggleLibrary(); return true;
             case 'z': arrange->zoomToFit(); return true;
             case 'a': if (auto t = session.selectedTrack()) TrackHeader::toggleAutomation (*t); return true;
+            case 'g': vs->snap = (ViewState::Snap) (((int) vs->snap + 1) % 5); vs->sendChangeMessage(); return true;
             default: break;
         }
         return false;
@@ -154,15 +189,26 @@ public:
             PopupMenu r;
             for (int i = 0; i < recent.getNumFiles(); ++i)
                 r.addItem (recent.getFile (i).getFileNameWithoutExtension(), [this, f = recent.getFile (i)] { openFile (f); });
+            if (r.getNumItems() > 0)
+            {
+                r.addSeparator();
+                r.addItem (TRANS ("Clear Recent"), [this] { session.engine.getPropertyStorage().getPropertiesFile().setValue ("cadenzaRecent", String()); });
+            }
             m.addSubMenu (TRANS ("Open Recent"), r, r.getNumItems() > 0);
+            item (TRANS ("Show Songs Folder"), {}, [] { Session::songsFolder().startAsProcess(); });
             m.addSeparator();
             item (TRANS ("Save"), c + "S", [this] { save(); });
             item (TRANS ("Save As..."), c + "Shift+S", [this] { saveAs(); });
+            item (TRANS ("Save a Backup Copy"), {}, [this] { saveBackupCopy(); }, ! session.isUntitled());
+            item (TRANS ("Revert to Saved"), {}, [this] { revertToSaved(); }, ! session.isUntitled() && session.hasUnsavedChanges());
             m.addSeparator();
             item (TRANS ("Import Audio or MIDI File..."), {}, [this] { importFile(); });
             item (TRANS ("Export Song (MP3 / WAV / FLAC / OGG)..."), c + "B", [this] { exportSong(); });
             item (TRANS ("Export Cycle Range..."), {}, [this] { exportSong (true); });
             item (TRANS ("Export Stems (every track as WAV)..."), {}, [this] { exportStems(); });
+            item (TRANS ("Export MIDI File..."), {}, [this] { exportMidi(); });
+            m.addSeparator();
+            item (TRANS ("Song Info..."), c + "I", [this] { showSongInfo(); });
             m.addSeparator();
             item (TRANS ("Quit"), c + "Q", [] { JUCEApplication::getInstance()->systemRequestedQuit(); });
         }
@@ -175,6 +221,34 @@ public:
             item (TRANS ("Split at Playhead"), c + "T", [this, &um] { um.beginNewTransaction(); session.splitSelectedAtPlayhead(); });
             item (TRANS ("Duplicate"), c + "D", [this, &um] { um.beginNewTransaction(); session.duplicateSelectedClips(); });
             item (TRANS ("Delete"), "Del", [this, &um] { um.beginNewTransaction(); session.deleteSelected(); });
+            m.addSeparator();
+            const bool anyClips = ! session.selection.getItemsOfType<te::Clip>().isEmpty();
+            item (TRANS ("Copy"), c + "C", [this] { copyRegions(); }, anyClips);
+            item (TRANS ("Cut"), c + "X", [this] { cutRegions(); }, anyClips);
+            item (TRANS ("Paste at Playhead"), c + "V", [this] { pasteRegions(); }, ! edittools::RegionClipboard::get().isEmpty());
+            item (TRANS ("Nudge Regions Left"), TRANS ("Left"), [this] { nudgeRegions (false, false); }, anyClips);
+            item (TRANS ("Nudge Regions Right"), TRANS ("Right"), [this] { nudgeRegions (true, false); }, anyClips);
+            item (TRANS ("Set Cycle to Selection"), c + "L", [this] { cycleToSelection(); }, anyClips);
+            m.addSeparator();
+            item (TRANS ("Insert a Bar at the Playhead"), {}, [this, edit, &um]
+            {
+                um.beginNewTransaction ("Insert bar");
+                auto at = edittools::barStart (*edit, edit->getTransport().getPosition());
+                edittools::insertTime (*edit, at, edittools::barLength (*edit, at));
+            });
+            item (TRANS ("Delete the Bar at the Playhead"), {}, [this, edit, &um]
+            {
+                um.beginNewTransaction ("Delete bar");
+                auto at = edittools::barStart (*edit, edit->getTransport().getPosition());
+                edittools::deleteTime (*edit, { at, at + edittools::barLength (*edit, at) });
+            });
+            m.addSeparator();
+            PopupMenu tempo;
+            tempo.addItem (TRANS ("Double the Tempo"), [edit] { auto t = edit->tempoSequence.getTempo (0); t->setBpm (jmin (300.0, t->getBpm() * 2.0)); });
+            tempo.addItem (TRANS ("Halve the Tempo"), [edit] { auto t = edit->tempoSequence.getTempo (0); t->setBpm (jmax (30.0, t->getBpm() / 2.0)); });
+            tempo.addItem (TRANS ("Faster (+1 BPM)"), [this] { nudgeTempo (1.0); });
+            tempo.addItem (TRANS ("Slower (-1 BPM)"), [this] { nudgeTempo (-1.0); });
+            m.addSubMenu (TRANS ("Tempo"), tempo);
             item (TRANS ("Select All Regions"), {}, [this, edit]
             {
                 session.selection.deselectAll();
@@ -198,6 +272,19 @@ public:
                   session.selection.getItemsOfType<te::AudioTrack>().size() > 1);
             item (TRANS ("Ungroup Selected Tracks"), {}, [this] { session.ungroupSelectedTracks(); });
             m.addSeparator();
+            auto* selT = session.selectedTrack();
+            item (TRANS ("Duplicate Track"), c + "Shift+D", [this] { duplicateTrack(); }, selT != nullptr);
+            item (TRANS ("Move Track Up"), {}, [this, selT] { session.getEdit()->getUndoManager().beginNewTransaction(); edittools::moveTrack (*selT, true); }, selT != nullptr);
+            item (TRANS ("Move Track Down"), {}, [this, selT] { session.getEdit()->getUndoManager().beginNewTransaction(); edittools::moveTrack (*selT, false); }, selT != nullptr);
+            item (TRANS ("Reset Volume and Pan"), {}, [selT] { edittools::resetVolumeAndPan (*selT); }, selT != nullptr);
+            m.addSeparator();
+            if (edit != nullptr)
+            {
+                item (TRANS ("Unmute All Tracks"), {}, [edit] { for (auto t : te::getAudioTracks (*edit)) t->setMute (false); });
+                item (TRANS ("Clear All Solos"), {}, [edit] { for (auto t : te::getAudioTracks (*edit)) t->setSolo (false); });
+                item (TRANS ("Hide All Automation"), {}, [edit] { for (auto t : te::getAudioTracks (*edit)) t->state.setProperty (autoParamID, {}, nullptr); });
+            }
+            m.addSeparator();
             item (TRANS ("Delete Selected Track"), {}, [this]
             {
                 if (auto t = session.selectedTrack()) { session.selection.deselectAll(); t->edit.deleteTrack (t); }
@@ -211,12 +298,26 @@ public:
             item (TRANS ("Library (Loops and Files)"), "Y", [this] { toggleLibrary(); }, true, libraryVisible);
             m.addSeparator();
             item (TRANS ("Zoom to Fit"), "Z", [this] { arrange->zoomToFit(); });
+            item (TRANS ("Zoom to Selection"), {}, [this] { zoomToSelection(); }, ! session.selection.getItemsOfType<te::Clip>().isEmpty());
             item (TRANS ("Zoom In"), c + "Wheel", [this] { vs->setZoom (vs->pixelsPerSecond * 1.4, 0); });
             item (TRANS ("Zoom Out"), c + "Wheel", [this] { vs->setZoom (vs->pixelsPerSecond / 1.4, 0); });
             PopupMenu h;
             for (auto [name, px] : { std::pair { "Small", 54 }, { "Medium", 78 }, { "Large", 120 } })
                 h.addItem (TRANS (name), true, vs->trackHeight == px, [this, px = px] { vs->trackHeight = px; arrange->resized(); });
             m.addSubMenu (TRANS ("Track Height"), h);
+            m.addSeparator();
+            item (TRANS ("Previous Marker"), ",", [this] { jumpToMarker (false); });
+            item (TRANS ("Next Marker"), ".", [this] { jumpToMarker (true); });
+            item (TRANS ("Cycle Snap Setting"), "G", [this] { vs->snap = (ViewState::Snap) (((int) vs->snap + 1) % 5); vs->sendChangeMessage(); });
+            m.addSeparator();
+            if (keyboard != nullptr)
+            {
+                PopupMenu oct;
+                for (int o = 2; o <= 7; ++o)
+                    oct.addItem ("C" + String (o - 1), true, typingOctave == o, [this, o] { typingOctave = o; keyboard->setKeyPressBaseOctave (o); });
+                m.addSubMenu (TRANS ("Musical Typing Octave"), oct);
+            }
+            item (TRANS ("Full Screen"), "F11", [this] { toggleFullScreen(); }, true, isFullScreen());
         }
         else if (index == 4)
         {
@@ -242,8 +343,25 @@ public:
                 item (TRANS ("Count-in One Bar When Recording"), {}, [edit]
                 {
                     edit->setCountInMode (edit->getCountInMode() == te::Edit::CountIn::none ? te::Edit::CountIn::oneBar : te::Edit::CountIn::none);
-                }, true, edit->getCountInMode() != te::Edit::CountIn::none);
+                }, true, edit->getCountInMode() == te::Edit::CountIn::oneBar);
+                item (TRANS ("Count-in Two Bars When Recording"), {}, [edit]
+                {
+                    edit->setCountInMode (edit->getCountInMode() == te::Edit::CountIn::twoBar ? te::Edit::CountIn::none : te::Edit::CountIn::twoBar);
+                }, true, edit->getCountInMode() == te::Edit::CountIn::twoBar);
+                PopupMenu click;
+                for (auto [label, gain] : { std::pair { "Quiet", 0.25f }, { "Normal", 0.5f }, { "Loud", 0.75f }, { "Full", 1.0f } })
+                    click.addItem (TRANS (label), true, std::abs (edit->getClickTrackVolume() - gain) < 0.01f, [edit, gain = gain] { edit->clickTrackGain = gain; });
+                click.addSeparator();
+                click.addItem (TRANS ("Accent the First Beat"), true, edit->clickTrackEmphasiseBars.get(), [edit] { edit->clickTrackEmphasiseBars = ! edit->clickTrackEmphasiseBars.get(); });
+                m.addSubMenu (TRANS ("Metronome Sound"), click);
+                m.addSeparator();
+                item (TRANS ("Master Limiter (no clipping)"), {}, [edit] { edittools::toggleMasterLimiter (*edit); }, true, edittools::findMasterLimiter (*edit) != nullptr);
             }
+            auto& props = session.engine.getPropertyStorage().getPropertiesFile();
+            item (TRANS ("Normalize Exported Songs"), {}, [&props] { props.setValue ("cadenzaNormalize", ! props.getBoolValue ("cadenzaNormalize", false)); },
+                  true, props.getBoolValue ("cadenzaNormalize", false));
+            item (TRANS ("Auto-save a Backup Every 5 Minutes"), {}, [&props] { props.setValue ("cadenzaAutosave", ! props.getBoolValue ("cadenzaAutosave", true)); },
+                  true, props.getBoolValue ("cadenzaAutosave", true));
         }
         else if (index == 5)
         {
@@ -356,6 +474,191 @@ public:
                               });
     }
 
+    //==============================================================================
+    // 1.3
+    void copyRegions()
+    {
+        Array<te::Clip*> clips;
+        for (auto c : session.selection.getItemsOfType<te::Clip>()) clips.add (c);
+        edittools::copyClips (*session.getEdit(), clips);
+    }
+
+    void cutRegions()
+    {
+        Array<te::Clip*> clips;
+        for (auto c : session.selection.getItemsOfType<te::Clip>()) clips.add (c);
+        if (! edittools::copyClips (*session.getEdit(), clips)) return;
+        session.getEdit()->getUndoManager().beginNewTransaction ("Cut");
+        session.selection.deselectAll();
+        for (auto c : clips) c->removeFromParent();
+    }
+
+    void pasteRegions()
+    {
+        auto* edit = session.getEdit();
+        if (edittools::RegionClipboard::get().isEmpty()) return;
+        auto* target = session.selectedTrack();
+        if (target == nullptr) target = te::getAudioTracks (*edit).getFirst();
+        if (target == nullptr) return;
+        edit->getUndoManager().beginNewTransaction ("Paste");
+        auto made = edittools::pasteClips (*edit, *target, edit->getTransport().getPosition());
+        session.selection.deselectAll();
+        te::TimePosition end;
+        for (auto c : made) { session.selection.addToSelection (c); end = jmax (end, c->getPosition().getEnd()); }
+        if (! made.isEmpty()) edit->getTransport().setPosition (end);   // so pasting again continues after it
+    }
+
+    void nudgeRegions (bool right, bool fine)
+    {
+        auto* edit = session.getEdit();
+        auto clips = session.selection.getItemsOfType<te::Clip>();
+        if (clips.isEmpty()) return;
+        auto& ts = edit->tempoSequence;
+        const double beats = fine ? 0.25 : jmax (0.25, vs->gridBeats());
+        edit->getUndoManager().beginNewTransaction ("Nudge");
+        for (auto c : clips)
+        {
+            auto b = ts.toBeats (c->getPosition().getStart()).inBeats() + (right ? beats : -beats);
+            c->setStart (ts.toTime (te::BeatPosition::fromBeats (jmax (0.0, b))), false, true);
+        }
+    }
+
+    void moveByBar (bool right)
+    {
+        auto* edit = session.getEdit();
+        auto& tr = edit->getTransport();
+        auto bar = edittools::barStart (*edit, tr.getPosition());
+        if (right) tr.setPosition (bar + edittools::barLength (*edit, bar));
+        else if (tr.getPosition() > bar + 0.05s) tr.setPosition (bar);
+        else tr.setPosition (edittools::barStart (*edit, jmax (te::TimePosition(), bar - 0.01s)));
+    }
+
+    void selectNeighbourTrack (bool up)
+    {
+        auto tracks = te::getAudioTracks (*session.getEdit());
+        if (tracks.isEmpty()) return;
+        const int i = tracks.indexOf (session.selectedTrack());
+        const int next = i < 0 ? 0 : jlimit (0, tracks.size() - 1, i + (up ? -1 : 1));
+        session.selection.selectOnly (tracks[next]);
+    }
+
+    void jumpToMarker (bool forward)
+    {
+        auto* edit = session.getEdit();
+        auto& tr = edit->getTransport();
+        auto now = tr.getPosition();
+        auto list = tools::markers (*edit);
+        if (forward)
+        {
+            for (auto mk : list)
+                if (mk->getPosition().getStart() > now + 0.01s) { tr.setPosition (mk->getPosition().getStart()); return; }
+        }
+        else
+        {
+            for (int i = list.size(); --i >= 0;)
+                if (list[i]->getPosition().getStart() < now - 0.01s) { tr.setPosition (list[i]->getPosition().getStart()); return; }
+            tr.setPosition (0s);
+        }
+    }
+
+    void cycleToSelection()
+    {
+        auto clips = session.selection.getItemsOfType<te::Clip>();
+        if (clips.isEmpty()) return;
+        auto r = clips.getFirst()->getPosition().time;
+        for (auto c : clips) r = r.getUnionWith (c->getPosition().time);
+        auto& tr = session.getEdit()->getTransport();
+        tr.setLoopRange (r);
+        tr.looping = true;
+    }
+
+    void zoomToSelection()
+    {
+        auto clips = session.selection.getItemsOfType<te::Clip>();
+        if (clips.isEmpty()) return;
+        auto r = clips.getFirst()->getPosition().time;
+        for (auto c : clips) r = r.getUnionWith (c->getPosition().time);
+        const double width = jmax (200, arrange->getWidth() - Theme::headerWidth - 60);
+        vs->pixelsPerSecond = jlimit (4.0, 2000.0, width / jmax (0.1, r.getLength().inSeconds()));
+        vs->viewStart = jmax (te::TimePosition(), r.getStart() - te::TimeDuration::fromSeconds (20.0 / vs->pixelsPerSecond));
+        vs->sendChangeMessage();
+    }
+
+    void nudgeTempo (double delta)
+    {
+        auto t = session.getEdit()->tempoSequence.getTempo (0);
+        t->setBpm (jlimit (30.0, 300.0, std::round (t->getBpm() + delta)));
+    }
+
+    void duplicateTrack()
+    {
+        if (auto t = session.selectedTrack())
+        {
+            session.getEdit()->getUndoManager().beginNewTransaction ("Duplicate track");
+            if (auto copy = edittools::duplicateTrack (*t)) session.selection.selectOnly (copy);
+        }
+    }
+
+    void exportMidi()
+    {
+        auto def = File::getSpecialLocation (File::userMusicDirectory).getChildFile (session.getTitle() + ".mid");
+        chooser = std::make_unique<FileChooser> (TRANS ("Export MIDI file"), def, "*.mid");
+        chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const FileChooser& fc)
+                              {
+                                  auto f = fc.getResult();
+                                  if (f == File()) return;
+                                  f = f.withFileExtension (".mid");
+                                  if (edittools::exportMidi (*session.getEdit(), f) > 0) f.revealToUser();
+                                  else AlertWindow::showMessageBoxAsync (MessageBoxIconType::WarningIcon, TRANS ("Export"), TRANS ("There are no MIDI notes in this song."));
+                              });
+    }
+
+    void showSongInfo()
+    {
+        AlertWindow::showMessageBoxAsync (MessageBoxIconType::NoIcon, session.getTitle(), edittools::songInfo (*session.getEdit()));
+    }
+
+    void saveBackupCopy()
+    {
+        auto f = session.getFile();
+        auto copy = f.getSiblingFile (f.getFileNameWithoutExtension() + " (" + TRANS ("backup") + " "
+                                      + Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M") + ").cadenza");
+        if (te::EditFileOperations (*session.getEdit()).writeToFile (copy, false))
+            copy.revealToUser();
+    }
+
+    void revertToSaved()
+    {
+        auto opts = MessageBoxOptions().withIconType (MessageBoxIconType::QuestionIcon).withTitle (TRANS ("Revert to Saved"))
+                        .withMessage (TRANS ("Throw away every change since the song was last saved?"))
+                        .withButton (TRANS ("Revert"), 1).withButton (TRANS ("Cancel"), 0);
+        AlertWindow::showAsync (opts, [this] (int r) { if (r == 1) session.open (session.getFile()); });
+    }
+
+    // Writes "<song> (autosave).cadenza" next to the song every 5 minutes while there are unsaved changes.
+    void autosaveIfDue()
+    {
+        auto* edit = session.getEdit();
+        if (edit == nullptr || ! session.hasUnsavedChanges()) return;
+        if (! session.engine.getPropertyStorage().getPropertiesFile().getBoolValue ("cadenzaAutosave", true)) return;
+        if (Time::getMillisecondCounter() - lastAutosave < 5u * 60u * 1000u) return;
+        lastAutosave = Time::getMillisecondCounter();
+        auto f = session.getFile();
+        te::EditFileOperations (*edit).writeToFile (f.getSiblingFile (f.getFileNameWithoutExtension() + " (autosave).cadenza"), false);
+    }
+
+    bool isFullScreen()
+    {
+        if (auto* w = dynamic_cast<DocumentWindow*> (getTopLevelComponent())) return w->isFullScreen();
+        return false;
+    }
+
+    void toggleFullScreen()
+    {
+        if (auto* w = dynamic_cast<DocumentWindow*> (getTopLevelComponent())) w->setFullScreen (! w->isFullScreen());
+    }
+
     // Asks to save first if the song has changes. Calls `then` unless the user cancels.
     void confirmUnsaved (std::function<void()> then)
     {
@@ -389,6 +692,8 @@ private:
     std::unique_ptr<WelcomeGuide> welcome;
     std::unique_ptr<FileChooser> chooser;
     bool mixerVisible = false, editorVisible = false, keyboardVisible = false, libraryVisible = false;
+    int typingOctave = 5;
+    uint32 lastAutosave = Time::getMillisecondCounter();
     int bottomHeight = 380;
 
     struct Divider : public Component
@@ -444,7 +749,7 @@ private:
         if (auto vk = session.getVirtualKeyboard())
         {
             keyboard = std::make_unique<MidiKeyboardComponent> (vk->keyboardState, MidiKeyboardComponent::horizontalKeyboard);
-            keyboard->setKeyPressBaseOctave (5);
+            keyboard->setKeyPressBaseOctave (typingOctave);
             keyboard->setLowestVisibleKey (36);
             keyboard->setColour (MidiKeyboardComponent::keyDownOverlayColourId, Theme::accent);
             keyboard->setColour (MidiKeyboardComponent::mouseOverKeyOverlayColourId, Theme::accent.withAlpha (0.3f));
@@ -584,7 +889,11 @@ private:
             "Ctrl/Cmd + Z - Undo,  + Shift - Redo\nCtrl/Cmd + T - Split at playhead\nCtrl/Cmd + D - Duplicate\n"
             "Ctrl/Cmd + S - Save\nCtrl/Cmd + B - Export\nDelete - Delete selection\n\n"
             "Ctrl/Cmd + mouse wheel - Zoom\nShift + mouse wheel - Scroll sideways\nAlt + drag a region - Copy it\n"
-            "Drag the top of the ruler - Set the cycle range"));
+            "Drag the top of the ruler - Set the cycle range")
+            + "\n\n" + TRANS ("Ctrl/Cmd + C / X / V - Copy, cut, paste regions (or notes in the piano roll)\nCtrl/Cmd + L - Cycle to the selection\n"
+            "Ctrl/Cmd + Shift + D - Duplicate track\nCtrl/Cmd + I - Song info\nLeft / Right - Nudge regions (or move the playhead by a bar)\n"
+            "Up / Down - Select the track above / below\nHome / End - Start / end of the song\n, and . - Previous / next marker\n"
+            "+ and - - Tempo up / down\nG - Change the snap\nF11 - Full screen"));
     }
 
     static void showAbout()
@@ -617,7 +926,7 @@ private:
         updateTitle();
     }
 
-    void timerCallback() override { updateTitle(); }
+    void timerCallback() override { updateTitle(); autosaveIfDue(); }
 };
 
 //==============================================================================
@@ -891,7 +1200,114 @@ private:
 
         std::cout << "SELFTEST export=" << (ok ? "ok" : "FAILED") << " length=" << secs << "s peak=" << peak
                   << " reopen=" << (reopened ? "ok" : "FAILED") << " file=" << out.getFullPathName() << std::endl;
-        return ok && mp3ok && peak > 0.05f && secs > 3.0 && reopened && stemsOk && toolsOk && fadeOk && markersOk && markersKept && scaleCount == 7;
+        const bool v13 = reopened && selfTest13 (stemDir.getSiblingFile ("cadenza-selftest.mid"));
+        return ok && mp3ok && peak > 0.05f && secs > 3.0 && reopened && stemsOk && toolsOk && fadeOk && markersOk && markersKept && scaleCount == 7 && v13;
+    }
+
+    // 1.3: note tools, region and track tools, MIDI export
+    bool selfTest13 (const File& midiOut)
+    {
+        using namespace cadenza;
+        auto& edit = *session->getEdit();
+        auto um = &edit.getUndoManager();
+        auto tracks = te::getAudioTracks (edit);
+        auto& ts = edit.tempoSequence;
+        auto bars = [&ts] (double b) { return ts.toTime (te::BeatPosition::fromBeats (b * 4.0)); };
+        std::map<String, bool> r;
+
+        // a fresh MIDI region on the keys track
+        auto* keys = tracks[1];
+        auto mc = keys->insertMIDIClip ("Tools", { bars (4), bars (6) }, nullptr);
+        auto& seq = mc->getSequence();
+        for (auto [n, b] : { std::pair { 60, 0.0 }, { 62, 1.0 }, { 64, 2.0 }, { 65, 3.0 } })
+            seq.addNote (n, te::BeatPosition::fromBeats (b), te::BeatDuration::fromBeats (0.5), 100, 0, um);
+        auto pitches = [&seq] { String p; for (auto n : seq.getNotes()) p << n->getNoteNumber() << "@" << n->getStartBeat().inBeats() << ":" << n->getLengthBeats().inBeats() << " "; return p; };
+        const auto start = pitches();
+
+        tools::invert (*mc); tools::invert (*mc);
+        r["invert"] = pitches() == start;
+        tools::stretch (*mc, 0.5); tools::stretch (*mc, 2.0);
+        r["stretch"] = pitches() == start;
+        tools::reverseNotes (*mc); tools::reverseNotes (*mc);
+        r["reverse"] = pitches() == start;
+        tools::legato (*mc);
+        r["legato"] = std::abs (seq.getNotes()[0]->getLengthBeats().inBeats() - 1.0) < 1e-6;
+        tools::velocityRamp (*mc, 40, 120);
+        r["ramp"] = tools::notesOr (*mc, {}).getFirst()->getVelocity() == 40 && tools::notesOr (*mc, {}).getLast()->getVelocity() == 120;
+        tools::setVelocity (*mc, 90);
+        r["velocity"] = seq.getNotes()[2]->getVelocity() == 90;
+        r["chords"] = tools::addChord (*mc, { 4, 7 }) == 8 && seq.getNumNotes() == 12;
+        r["duplicates"] = tools::addChord (*mc, { 0 }) == 12 && tools::removeDuplicates (*mc) == 12;
+        // chords at beats 0, 1, 2 last one beat (4 steps each); legato made the last one last until the region end (beat 8 = 20 steps)
+        r["arpeggio"] = tools::arpeggiate (*mc, 0.25) == 32 && seq.getNumNotes() == 32;
+        tools::strum (*mc, 0.03);
+        tools::fixedLength (*mc, 0.25);
+        r["swing"] = tools::swing (*mc, 0.25, 0.33) > 0;
+        for (auto n : seq.getNotes()) n->setNoteNumber (61, um);   // C#: not in C major
+        r["snapScale"] = tools::snapToScale (*mc, 0, tools::scales()[0].mask) == seq.getNumNotes() && tools::inScale (seq.getNotes()[0]->getNoteNumber(), 0, tools::scales()[0].mask);
+        r["scaleChord"] = tools::addScaleChord (*mc, 0, tools::scales()[0].mask, { seq.getNotes()[0] }) == 2;
+        auto melody = keys->insertMIDIClip ("Melody", { bars (6), bars (8) }, nullptr);
+        r["melody"] = tools::generateMelody (*melody, 9, tools::scales()[1].mask, 7) > 4;
+        bool allInScale = true;
+        for (auto n : melody->getSequence().getNotes()) allInScale = allInScale && tools::inScale (n->getNoteNumber(), 9, tools::scales()[1].mask);
+        r["melodyInScale"] = allInScale;
+
+        // regions
+        const int before = keys->getClips().size();
+        r["repeat"] = edittools::repeatClip (*melody, 3) == 3 && keys->getClips().size() == before + 3;
+        Array<te::MidiClip*> toMerge;
+        for (auto c : keys->getClips()) if (c->getName() == "Melody") toMerge.add (dynamic_cast<te::MidiClip*> (c));
+        int melodyNotes = 0;
+        for (auto c : toMerge) melodyNotes += c->getSequence().getNumNotes();
+        auto merged = edittools::mergeMidiClips (toMerge);
+        r["merge"] = merged != nullptr && merged->getSequence().getNumNotes() == melodyNotes && keys->getClips().size() == before
+                     && std::abs ((merged->getPosition().getEnd() - bars (14)).inSeconds()) < 1e-3;
+
+        Array<te::Clip*> copySel { mc.get() };
+        edittools::copyClips (edit, copySel);
+        auto pasted = edittools::pasteClips (edit, *keys, bars (20));
+        r["paste"] = pasted.size() == 1 && std::abs ((pasted[0]->getPosition().getStart() - bars (20)).inSeconds()) < 1e-3
+                     && dynamic_cast<te::MidiClip*> (pasted[0])->getSequence().getNumNotes() == mc->getSequence().getNumNotes();
+
+        const auto pastedStart = pasted[0]->getPosition().getStart();
+        edittools::insertTime (edit, bars (10), bars (11) - bars (10));
+        const bool moved = std::abs ((pasted[0]->getPosition().getStart() - (pastedStart + (bars (11) - bars (10)))).inSeconds()) < 1e-3;
+        edittools::deleteTime (edit, { bars (10), bars (11) });
+        r["bars"] = moved && std::abs ((pasted[0]->getPosition().getStart() - pastedStart).inSeconds()) < 1e-3;
+
+        if (auto audio = tracks[2])
+            for (auto c : audio->getClips())
+                if (auto ac = dynamic_cast<te::AudioClipBase*> (c))
+                {
+                    auto db = edittools::normalize (*ac);
+                    r["normalize"] = db.has_value() && std::abs (ac->getGainDB() - *db) < 0.01f;
+                    edittools::setAudioPitch (*ac, 5.0f);
+                    r["audioPitch"] = std::abs (ac->getPitchChange() - 5.0f) < 0.01f;
+                }
+
+        // tracks
+        const int numTracks = te::getAudioTracks (edit).size();
+        auto copy = edittools::duplicateTrack (*keys);
+        r["duplicateTrack"] = copy != nullptr && te::getAudioTracks (edit).size() == numTracks + 1 && copy->getClips().size() == keys->getClips().size()
+                              && te::getAudioTracks (edit).indexOf (copy) == 2;
+        r["moveTrack"] = copy != nullptr && edittools::moveTrack (*copy, true) && te::getAudioTracks (edit).indexOf (copy) == 1;
+        if (copy != nullptr) edit.deleteTrack (copy);
+
+        r["limiter"] = edittools::toggleMasterLimiter (edit) && edittools::findMasterLimiter (edit) != nullptr
+                       && ! edittools::toggleMasterLimiter (edit) && edittools::findMasterLimiter (edit) == nullptr;
+        r["randomBeat"] = edittools::randomDrumPattern (16, 3).size() >= 11;
+
+        const int midiNotes = edittools::exportMidi (edit, midiOut);
+        MidiFile mf;
+        FileInputStream in (midiOut);
+        r["exportMidi"] = midiNotes > 20 && in.openedOk() && mf.readFrom (in) && mf.getNumTracks() >= 3;
+        r["songInfo"] = edittools::songInfo (edit).contains ("BPM");
+
+        bool all = true;
+        String line ("SELFTEST 1.3");
+        for (auto& [name, okay] : r) { line << " " << name << "=" << (okay ? "ok" : "FAILED"); all = all && okay; }
+        std::cout << line << std::endl;
+        return all && r.size() >= 26;
     }
     std::unique_ptr<te::Engine> engine;
     std::unique_ptr<cadenza::Session> session;

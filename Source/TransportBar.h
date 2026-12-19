@@ -327,6 +327,7 @@ private:
         record.setToggleState (t.isRecording(), dontSendNotification);
         cycle.setToggleState (t.looping.get(), dontSendNotification);
         metronome.setToggleState (e.clickTrackEnabled.get(), dontSendNotification);
+        if (snap.getSelectedId() != (int) vs.snap + 1) snap.setSelectedId ((int) vs.snap + 1, dontSendNotification);
         if (! master.isMouseButtonDown())
             if (auto mv = e.getMasterVolumePlugin())
                 master.setValue (mv->getVolumeDb(), dontSendNotification);

@@ -40,11 +40,15 @@ namespace Theme
     {
         static const Colour palette[] = {
             Colour (0xff8b6cff), Colour (0xff2ee6c5), Colour (0xffff7a59), Colour (0xff4da3ff),
-            Colour (0xffffc542), Colour (0xffff5c9a), Colour (0xff7bd389), Colour (0xffb78cff)
+            Colour (0xffffc542), Colour (0xffff5c9a), Colour (0xff7bd389), Colour (0xffb78cff),
+            // 1.3: eight more
+            Colour (0xffff4d4d), Colour (0xffff9f1c), Colour (0xffd4e157), Colour (0xff26c6da),
+            Colour (0xff5c6bc0), Colour (0xffec407a), Colour (0xffa1887f), Colour (0xffb0bec5)
         };
         return palette[(size_t) (index % (int) std::size (palette))];
     }
 
+    constexpr int numTrackColours = 16;
     constexpr int headerWidth   = 230;
     constexpr int rulerHeight   = 30;
     constexpr int transportH    = 58;
@@ -94,6 +98,16 @@ inline int busNumberOf (te::Track& t)
 inline Colour colourFor (te::Track& t)
 {
     return Theme::trackColour ((int) t.state.getProperty (colourIndexID, 0));
+}
+
+// 1.3: a region can have its own colour (-1 or missing = the track's colour)
+inline const Identifier clipColourID ("cadenzaClipColour");
+inline Colour colourFor (te::Clip& c)
+{
+    const int i = (int) c.state.getProperty (clipColourID, -1);
+    if (i >= 0) return Theme::trackColour (i);
+    if (auto t = c.getTrack()) return colourFor (*t);
+    return c.getColour();
 }
 
 // Friendly names for Tracktion's built-in plugins.
